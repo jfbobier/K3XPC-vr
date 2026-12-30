@@ -1,10 +1,10 @@
 # K3XPC VR for Windows
 
-This preview adds seated, single-player OpenXR support to [K3XPC 1.2.1](https://github.com/dodoflump/K3XPC/releases/tag/v1.2.1). It uses the game's own stereoscopic views. Head yaw and pitch steer the soldier's aim. Menus, movies and scripted scenes use a floating screen.
+This mod adds seated, single-player OpenXR support to [K3XPC 1.2.1](https://github.com/dodoflump/K3XPC/releases/tag/v1.2.1). It uses the game's own stereoscopic views. Head yaw and pitch steer the soldier's aim. Menus, movies and scripted scenes use a floating screen.
 
 ## Install
 
-Use 64-bit Windows 10 or 11, an AVX2 CPU, a Vulkan graphics driver and a writable folder. Use your own Killzone 3 game and update 1.14. This preview targets the European BCES01007 layout. It expects already readable files. It includes no game data, translated game module, firmware, or decryption tool.
+Use 64-bit Windows 10 or 11, an AVX2 CPU, a Vulkan graphics driver and a writable folder. Use your own Killzone 3 game and update 1.14. This release targets the European BCES01007 layout. It expects already readable files. It includes no game data, translated game module, firmware, or decryption tool.
 
 Extract **K3XPC-1.2.1-vr.1-win64.zip**. Keep **Play Killzone 3 VR.cmd** beside **K3VR**. Choose one layout below.
 

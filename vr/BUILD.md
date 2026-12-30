@@ -33,7 +33,7 @@ cmake --build K3XPC-vr/build/xr --target kz2
 
 Set `VULKAN_SDK` to the Windows SDK root. If the loader lives elsewhere, set `K3VR_OPENXR_INCLUDE` and `K3VR_LOADER_DIR` at CMake configuration. The latter must contain the loader DLL and import library.
 
-For the preview, glslc in Arch WSL compiled the utility shader include from `runtime/src/gpu/glsl/make.cmake`. To use such an include, pass `-DK3VR_SHADER_INCLUDE=<absolute path to util_shaders.inc>`. Regenerate it when changing shaders. With a complete Windows Vulkan SDK leave this option unset to build the shaders automatically.
+For the Windows release, glslc in Arch WSL compiled the utility shader include from `runtime/src/gpu/glsl/make.cmake`. To use such an include, pass `-DK3VR_SHADER_INCLUDE=<absolute path to util_shaders.inc>`. Regenerate it when changing shaders. With a complete Windows Vulkan SDK leave this option unset to build the shaders automatically.
 
 ## Create the release ZIP
 

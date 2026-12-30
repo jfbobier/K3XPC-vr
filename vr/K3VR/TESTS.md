@@ -1,4 +1,4 @@
-# OpenXR preview validation
+# OpenXR validation
 
 The staging build ran on Windows with a Radeon 780M and the bundled OpenXR Simulator. The simulator used side-by-side preview and a 90 Hz submission loop. The tests reached the Stahl Arms campaign area. They used automated inputs and a separate save profile.
 
