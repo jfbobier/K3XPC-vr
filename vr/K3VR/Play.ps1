@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
     [ValidateSet('Simulator','Headset','5090')][string]$Mode='Simulator',
+    [ValidateSet('Head','Right','Left')][string]$Aim='Head',
     [string]$GameRoot=$null,
     [int]$Height=0,[int]$EyeWidth=0,[int]$Rate=0,
     [ValidateRange(80,135)][int]$Fov=110,
@@ -92,6 +93,7 @@ if(!(Test-Path "$user\port_settings.txt")){
 }
 $env:KZ_STEREO="$root\stereo.txt"
 Set-Content -LiteralPath $env:KZ_STEREO -Encoding ascii -Value '1'
+$env:KZ_VR_AIM=@{Head='0';Right='1';Left='2'}[$Aim]
 $env:KZ_HEIGHT="$Height"
 $env:KZ_ASPECT='1'
 $env:KZ_FPS="$Rate"

@@ -20,6 +20,8 @@ Look consume(bool, bool){return {};}
 Look predict(){return {};}
 bool pad(PadState&){return false;}
 void center(){}
+Look cameraOffset(){return {};}
+void markAim(float,float,float,float,float,float){}
 }
 #else
 #include "pad.h"
@@ -78,29 +80,81 @@ struct Tracking {
     uint64_t poseTime=0, inputTime=0, controlTime=0;
     float right=0,up=0,lastRight=0,lastUp=0;
     float yaw=0,pitch=0;
+    bool hand=false,vehicle=false,sampleHand=false;
+    float appliedX=0,appliedY=0,relX=0,relY=0,sampleX=0,sampleY=0,mx=0,my=0;
+    uint64_t markTime=0;
 };
+// Headset and selected hand are measured in the same LOCAL reference space.
+static int aimMode;
+static XrAction handAction{};
+static XrSpace handSpace{};
+static XrPath handPath{};
+static bool handValid;
+static float handYaw,handPitch;
+static void readHand(XrTime time){
+    handValid=false;
+    if(!aimMode||!handSpace)return;
+    XrActionStateGetInfo gi{XR_TYPE_ACTION_STATE_GET_INFO};
+    gi.action=handAction;gi.subactionPath=handPath;
+    XrActionStatePose ps{XR_TYPE_ACTION_STATE_POSE};
+    XrSpaceLocation loc{XR_TYPE_SPACE_LOCATION};
+    if(XR_FAILED(xrGetActionStatePose(session,&gi,&ps))||!ps.isActive||
+       XR_FAILED(xrLocateSpace(handSpace,local,time,&loc))||
+       !(loc.locationFlags&XR_SPACE_LOCATION_ORIENTATION_VALID_BIT))return;
+    const auto q=loc.pose.orientation;
+    handYaw=atan2f(-2*(q.x*q.z+q.w*q.y),1-2*(q.x*q.x+q.y*q.y))*DEG;
+    handPitch=asinf(std::clamp(2*(q.x*q.w-q.y*q.z),-1.f,1.f))*DEG;
+    handValid=std::isfinite(handYaw)&&std::isfinite(handPitch);
+}
 static Tracking tracking;
+
 static bool valid(uint64_t t){return tracking.valid && t-tracking.poseTime<250;}
 void center(){reset=true;}
+static Look sampleAim(Tracking& s,bool step){
+    const bool active=s.hand && !s.vehicle;
+    const float dx=active?s.relX:0.f,dy=active?s.relY:0.f;
+    s.sampled=s.q;
+    s.sampleX=dx;s.sampleY=dy;s.sampleHand=active;
+    // Drive the original player aiming code. Subtract the hand-only rotation
+    // later, on the rendered camera, keeping weapon and shot logic together.
+    const float x=s.right+dx,y=s.up+dy;
+    Look out{remainderf(x-s.lastRight,360.f),y-s.lastUp,true};
+    if(step){s.lastRight=x;s.lastUp=y;s.appliedX=dx;s.appliedY=dy;}
+    return out;
+}
 Look consume(bool allow,bool vehicle) {
-    if(!ready) return {};
-    auto& s=tracking; std::lock_guard g(s.guard);
-    auto t=ms();
-    if(!allow || !valid(t)){s.controlTime=0; return {};}
-    if(t-s.controlTime>300){
-        s.lastRight=s.right;s.lastUp=s.up;
-        kz_log("K3VR: head aim engaged (%s)",vehicle?"vehicle":"soldier");
+    if(!ready)return {};
+    auto& s=tracking;std::lock_guard g(s.guard);const auto t=ms();
+    if(!allow||!valid(t)){s.controlTime=0;return {};}
+    if(t-s.controlTime>300 || !s.controlTime || s.vehicle!=vehicle){
+        s.lastRight=s.right+s.appliedX;s.lastUp=s.up+s.appliedY;
+        kz_log("K3VR: %s aim engaged (%s)",s.hand&&!vehicle?(aimMode==1?"right":"left"):"head",vehicle?"vehicle":"soldier");
     }
-    s.controlTime=t; s.sampled=s.q;
-    Look a{s.right-s.lastRight,s.up-s.lastUp,true};
-    s.lastRight=s.right; s.lastUp=s.up;
-    return a;
+    s.vehicle=vehicle;s.controlTime=t;
+    return sampleAim(s,true);
 }
 Look predict(){
     if(!ready)return {};
-    auto& s=tracking; std::lock_guard g(s.guard);
+    auto& s=tracking;std::lock_guard g(s.guard);
     auto t=ms(); if(!valid(t)||t-s.controlTime>200)return {};
-    s.sampled=s.q; return {s.right-s.lastRight,s.up-s.lastUp,true};
+    return sampleAim(s,false);
+}
+Look cameraOffset(){
+    if(!ready || !aimMode)return {};
+    auto& s=tracking;std::lock_guard g(s.guard);
+    const auto t=ms();
+    if(!s.sampleHand||!s.controlTime||t-s.controlTime>230||!valid(t))return {};
+    return {-s.sampleX,-s.sampleY,true};
+}
+void markAim(float x,float y,float az,float el,float camAz,float camEl){
+    auto& s=tracking;std::lock_guard g(s.guard);
+    const auto t=ms();
+    s.mx=x; s.my=y; s.markTime=t;
+    static uint64_t last;
+    if(t-last>500 && getenv("KZ_VR_TRACE")){
+        last=t;
+        kz_log("K3VR: aim %s head %.1f %.1f relative %.1f %.1f weapon %.2f %.2f view %.2f %.2f marker %.3f %.3f",aimMode==1?"right":"left",s.yaw,s.pitch,s.sampleX,s.sampleY,az,el,camAz,camEl,x,y);
+    }
 }
 bool pad(PadState& p){
     if(!ready) return false;
@@ -124,6 +178,13 @@ static void updatePose(const XrQuaternionf& q,bool focus) {
         s.lastRight=s.right;s.lastUp=s.up; s.controlTime=0;
         if(recenter)kz_log("K3VR: recentered at yaw %.1f pitch %.1f",yaw,pitch);
     } else {s.right+=dy; s.up+=dp;}
+    bool tracked=aimMode&&focus&&handValid;
+    if(tracked!=s.hand)kz_log("K3VR: %s controller pose %s",aimMode==2?"left":"right",tracked?"active":"lost, using head aim");
+    s.hand=tracked;
+    // Clamp excursions near game limits instead of spinning the character
+    // when a resting controller points behind the player.
+    s.relX=tracked?std::clamp(remainderf(handYaw-yaw,360.f),-78.f,78.f):0.f;
+    s.relY=tracked?std::clamp(handPitch-pitch,-55.f,55.f):0.f;
     s.yaw=yaw;s.pitch=pitch;s.initialized=true;s.poseTime=t;s.valid=focus;
     // The game tracks yaw/pitch. Leave roll to the compositor.
     float y=-yaw/(2*DEG),p=pitch/(2*DEG);
@@ -189,11 +250,19 @@ static bool setupActions(){
         strcpy_s(i.actionName,name[k]); strcpy_s(i.localizedActionName,name[k]);
         if(!XRCHK(xrCreateAction(actions,&i,&keys[k])))return false;
     }
+    if(aimMode){
+        handPath=path(aimMode==1?"/user/hand/right":"/user/hand/left");
+        XrActionCreateInfo ci{XR_TYPE_ACTION_CREATE_INFO};
+        ci.actionType=XR_ACTION_TYPE_POSE_INPUT;ci.countSubactionPaths=1;ci.subactionPaths=&handPath;
+        strcpy_s(ci.actionName,"weapon_pointer");strcpy_s(ci.localizedActionName,"Weapon aim");
+        if(!XRCHK(xrCreateAction(actions,&ci,&handAction)))return false;
+    }
     auto suggest=[](const char* profile,int kind) {
         std::vector<XrActionSuggestedBinding> b;
         auto bind=[&](int k,int r,const char* suffix){
             b.push_back({keys[k],path(std::string(r?"/user/hand/right/input/":"/user/hand/left/input/")+suffix)});
         };
+        if(aimMode)b.push_back({handAction,path(aimMode==1?"/user/hand/right/input/aim/pose":"/user/hand/left/input/aim/pose")});
         if(kind==2){bind(A,1,"select/click");bind(B,0,"select/click");bind(PAUSE,0,"menu/click");}
         else {
             for(int i=0;i<2;i++){
@@ -213,14 +282,22 @@ static bool setupActions(){
     suggest("/interaction_profiles/khr/simple_controller",2);
     XrSessionActionSetsAttachInfo at{XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO};
     at.countActionSets=1;at.actionSets=&actions;
-    return XRCHK(xrAttachSessionActionSets(session,&at));
+    if(!XRCHK(xrAttachSessionActionSets(session,&at)))return false;
+    if(aimMode){
+        XrActionSpaceCreateInfo sp{XR_TYPE_ACTION_SPACE_CREATE_INFO};
+        sp.action=handAction;sp.subactionPath=handPath;sp.poseInActionSpace.orientation.w=1;
+        if(!XRCHK(xrCreateActionSpace(session,&sp,&handSpace)))handSpace=XR_NULL_HANDLE;
+    }
+    return true;
 }
 static bool hasActions;
-static void controls(){
+static void controls(XrTime when){
+    handValid=false;
     if(!hasActions)return;
     XrActiveActionSet active{actions,XR_NULL_PATH};
     XrActionsSyncInfo sync{XR_TYPE_ACTIONS_SYNC_INFO}; sync.countActiveActionSets=1;sync.activeActionSets=&active;
     if(xrSyncActions(session,&sync)!=XR_SUCCESS)return;
+    readHand(when);
     XrActionStateGetInfo get{XR_TYPE_ACTION_STATE_GET_INFO};
     auto button=[&](Key k){XrActionStateBoolean v{XR_TYPE_ACTION_STATE_BOOLEAN};get.action=keys[k];return XR_SUCCEEDED(xrGetActionStateBoolean(session,&get,&v))&&v.isActive&&v.currentState;};
     auto analog=[&](Key k){XrActionStateFloat v{XR_TYPE_ACTION_STATE_FLOAT};get.action=keys[k];return XR_SUCCEEDED(xrGetActionStateFloat(session,&get,&v))&&v.isActive&&v.currentState>.5f;};
@@ -231,6 +308,7 @@ static void controls(){
     p.lx=axis(l.x);p.ly=axis(-l.y);p.rx=axis(r.x);p.ry=axis(-r.y);
     // Original KZ3 layout. Two grips + right stick supply the d-pad.
     bool left=analog(LG),right=analog(RG),lt=analog(LT),rt=analog(RT),a=button(A),b=button(B);
+    if(aimMode==2)std::swap(lt,rt);
     bool combo=left&&right;
     p.d1=(button(LS)?2:0)|(lt?4:0)|((button(PAUSE)||(a&&b))?8:0);
     p.d2=(rt?8:0)|(button(RS)?4:0)|((a&&!b)?64:0)|((b&&!a)?32:0)|(button(X)?128:0)|(button(Y)?16:0);
@@ -349,7 +427,50 @@ static XrSwapchainSubImage sub(int i){
     XrSwapchainSubImage s{};s.swapchain=eye[i].chain;s.imageRect.extent={width,height};return s;
 }
 struct Picture{uint64_t id{};XrQuaternionf q{};bool world{},twin{};};
+// A small immutable high-contrast aiming point in the XR images. The
+// desktop mirror retains the original HUD. The buffer is never CPU-updated.
+static VkBuffer dotBuffer{};
+static VkDeviceMemory dotMemory{};
+static int radius;
+static bool makeDot(){
+    radius=std::clamp(width/200,3,17);
+    const int w=radius*2+1;
+    VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    bi.size=w*w*4;bi.usage=VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+    if(vkCreateBuffer(vk.dev,&bi,nullptr,&dotBuffer)!=VK_SUCCESS)return false;
+    VkMemoryRequirements r;vkGetBufferMemoryRequirements(vk.dev,dotBuffer,&r);
+    VkPhysicalDeviceMemoryProperties p;vkGetPhysicalDeviceMemoryProperties(vk.phys,&p);
+    unsigned k=0;constexpr uint32_t flags=VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    for(;k<p.memoryTypeCount;k++)if((r.memoryTypeBits&(1u<<k))&&(p.memoryTypes[k].propertyFlags&flags)==flags)break;
+    if(k>=p.memoryTypeCount)return false;
+    VkMemoryAllocateInfo a{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};a.allocationSize=r.size;a.memoryTypeIndex=k;
+    if(vkAllocateMemory(vk.dev,&a,nullptr,&dotMemory)!=VK_SUCCESS||vkBindBufferMemory(vk.dev,dotBuffer,dotMemory,0)!=VK_SUCCESS)return false;
+    void* ptr=nullptr;if(vkMapMemory(vk.dev,dotMemory,0,VK_WHOLE_SIZE,0,&ptr)!=VK_SUCCESS)return false;
+    uint32_t* pixels=(uint32_t*)ptr;
+    for(int y=-radius;y<=radius;y++)for(int x=-radius;x<=radius;x++){
+        float d=float(x*x+y*y)/(radius*radius);
+        *pixels++=d<.07f?0xffffffffu:d<.65f?0xff54ff54u:0xff101010u;
+    }
+    vkUnmapMemory(vk.dev,dotMemory);return true;
+}
+static bool dotReady=false;
+static void drawDot(VkImage image,int x,int y){
+    if(x<radius||x>=width-radius||y<radius||y>=height-radius)return;
+    VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    b.srcAccessMask=b.dstAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+    vkCmdPipelineBarrier(commands,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,1,&b,0,nullptr,0,nullptr);
+    VkBufferImageCopy c{};c.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};
+    c.imageOffset={x-radius,y-radius,0};c.imageExtent={unsigned(radius*2+1),unsigned(radius*2+1),1};
+    vkCmdCopyBufferToImage(commands,dotBuffer,image,DST,1,&c);
+}
 static bool transfer(Picture& frame){
+    int dotX=-1,dotY=-1;
+    if(dotReady){
+        auto& s=tracking;std::lock_guard g(s.guard);
+        if(s.sampleHand && s.hand && ms()-s.markTime<240 && ms()-s.controlTime<230 && !cinema && fabsf(s.mx)<1 && fabsf(s.my)<1){
+            dotX=int((1.f+s.mx)*width*.5f);dotY=int((1.f+s.my)*height*.5f);
+        }
+    }
     if(!gfx(vkWaitForFences(vk.dev,1,&fence,VK_TRUE,2000000000ull),"XR previous frame"))return false;
     for(auto& e:eye){
         XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
@@ -364,6 +485,7 @@ static bool transfer(Picture& frame){
         transition(commands,i,VK_IMAGE_LAYOUT_UNDEFINED,DST,0,VK_ACCESS_TRANSFER_WRITE_BIT);
         VkImageCopy c{};c.srcSubresource=c.dstSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1}; c.extent={uint32_t(width),uint32_t(height),1};
         vkCmdCopyImage(commands,e.cache,SRC,i,DST,1,&c);
+        if(dotX>=0)drawDot(i,dotX,dotY);
         transition(commands,i,DST,COLOR,VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_COLOR_ATTACHMENT_READ_BIT);
     }
     if(!gfx(vkEndCommandBuffer(commands),"end"))return false;
@@ -405,7 +527,7 @@ static void run(){
         if(!XRCHK(xrWaitFrame(session,&w,&fs)))break;
         XrFrameBeginInfo bi{XR_TYPE_FRAME_BEGIN_INFO};
         {std::lock_guard lock(*queueMutex);if(!XRCHK(xrBeginFrame(session,&bi)))break;}
-        if(state==XR_SESSION_STATE_FOCUSED)controls();
+        if(state==XR_SESSION_STATE_FOCUSED)controls(fs.predictedDisplayTime);
         static bool held; bool key=(GetAsyncKeyState(VK_F7)&0x8000)!=0;
         if(key&&!held)center();held=key;
         XrCompositionLayerProjection layer{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
@@ -473,8 +595,11 @@ static bool start(std::mutex& m){
     if(!XRCHK(xrCreateReferenceSpace(session,&sc,&local)))return false;
     sc.referenceSpaceType=XR_REFERENCE_SPACE_TYPE_VIEW;
     if(!XRCHK(xrCreateReferenceSpace(session,&sc,&view)))return false;
+    aimMode=std::clamp(opt("KZ_VR_AIM",0),0,2);
+    kz_log("VR: requested aim=%s",aimMode==1?"right":aimMode==2?"left":"head");
     hasActions=setupActions();
     if(!surfaces())return false;
+    if(aimMode){dotReady=makeDot();if(!dotReady)kz_log("VR: aim point unavailable");}
     ready=true;worker=std::thread(run);return true;
 }
 static void stop(){
@@ -491,6 +616,9 @@ static void stop(){
             if(e.memory)vkFreeMemory(vk.dev,e.memory,nullptr);
             if(e.chain)xrDestroySwapchain(e.chain);
         }
+        if(dotBuffer)vkDestroyBuffer(vk.dev,dotBuffer,nullptr);
+        if(dotMemory)vkFreeMemory(vk.dev,dotMemory,nullptr);
+        if(handSpace)xrDestroySpace(handSpace);
         if(view)xrDestroySpace(view);
         if(local)xrDestroySpace(local);
         xrDestroySession(session);

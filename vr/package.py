@@ -6,7 +6,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 
 VR = Path(__file__).resolve().parent
 UPSTREAM = "05fe185f190fc95b6a0e067220d9052c13f07081c587c1e98ae1dc5cbfacd180"
-VERSION = "1.2.1-vr.1"
+VERSION = "1.2.1-vr.2"
 FILES = (
     "Play Killzone 3 VR.cmd", "K3VR/Play.ps1", "K3VR/Prepare.ps1",
     "K3VR/Play 5090.cmd", "K3VR/Play Headset.cmd", "K3VR/Play Simulator.cmd",
@@ -34,6 +34,8 @@ def build(args):
             if name.endswith(".cmd"):
                 data = data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
             z.writestr(name, data)
+        for name in ("Killzone VR Settings.exe", "Killzone VR Settings.exe.config"):
+            z.write(args.launcher / name, name)
         for name in ("K3XPC.exe", "openxr_loader.dll"):
             z.write(args.build / name, "K3VR/Engine/" + name)
         z.write(args.simulator, "K3VR/Simulator/openxr_simulator.dll")
@@ -67,6 +69,7 @@ if __name__ == "__main__":
     parser.add_argument("--stock", type=Path, required=True, help="Official K3XPC-1.2.1.zip")
     parser.add_argument("--simulator", type=Path, required=True, help="Patched simulator DLL")
     parser.add_argument("--xr", type=Path, required=True, help="OpenXR-SDK source directory")
+    parser.add_argument("--launcher", type=Path, default=VR.parent / "build/launcher")
     parser.add_argument("--build", type=Path, default=VR.parent / "build/xr")
     parser.add_argument("--out", type=Path, required=True)
     build(parser.parse_args())

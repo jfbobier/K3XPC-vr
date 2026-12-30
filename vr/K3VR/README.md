@@ -1,18 +1,20 @@
 # K3XPC VR for Windows
 
-This mod adds seated, single-player OpenXR support to [K3XPC 1.2.1](https://github.com/dodoflump/K3XPC/releases/tag/v1.2.1). It uses the game's own stereoscopic views. Head yaw and pitch steer the soldier's aim. Menus, movies and scripted scenes use a floating screen.
+This mod adds seated, single-player OpenXR support to [K3XPC 1.2.1](https://github.com/dodoflump/K3XPC/releases/tag/v1.2.1). It uses the game's own stereoscopic views. Aim with either controller or your headset. Menus, movies and scripted scenes use a floating screen.
 
 ## Install
 
 Use 64-bit Windows 10 or 11, an AVX2 CPU, a Vulkan graphics driver and a writable folder. Use your own Killzone 3 game and update 1.14. This release targets the European BCES01007 layout. It expects already readable files. It includes no game data, translated game module, firmware, or decryption tool.
 
-Extract **K3XPC-1.2.1-vr.1-win64.zip**. Keep **Play Killzone 3 VR.cmd** beside **K3VR**. Choose one layout below.
+Extract **K3XPC-1.2.1-vr.2-win64.zip**. Keep **Play Killzone 3 VR.cmd** beside **K3VR**. Choose one layout below.
 
 ### Existing PC folder
 
 Extract into your game directory. The top level should look like this.
 
 ```text
+Killzone VR Settings.exe
+Killzone VR Settings.exe.config
 Play Killzone 3 VR.cmd
 K3VR/
 game/
@@ -45,9 +47,29 @@ K3VR/Local/Data/
   BCES01007/USRDIR/patch_data_ps3_mp/
 ```
 
+## Choose your aiming hand
+
+Open **Killzone VR Settings.exe** next to the VR folder. The app needs .NET Framework 4.8. It detects both games if the folders are siblings named `Killzone2_PC` and `Killzone3_PC`. Either installation also works alone. Choose a launch profile first, then adjust resolution per eye and the game FPS limit. **Save** and **Play** remember the current game’s choices in `K3VR/Local/VRSettings.ini`. The first launch defaults to the simulator and right controller.
+
+- **Right controller** points the weapon. The right trigger fires and the left trigger operates the sights.
+- **Left controller** points the weapon. The left trigger fires and the right trigger operates the sights.
+- **Headset** ties aim to your view. The right trigger fires. Stick functions stay the same in all three modes.
+
+With a tracked controller on foot, look around freely and use the **green dot** in the headset to aim. The original HUD can still show a centered crosshair. This tracks the controller’s direction. The game still owns the gun position, rotation limits and animations. If tracking drops, the game uses head aim. Press F7 or click both sticks to recenter. Vehicles, scripted sequences and scopes can behave differently. Use the headset mode of aiming if a scene requires centered sights.
+
+**Play Killzone 3 VR.cmd** continues to default to head aim independently of the app. To select a hand from the command line, run `"Play Killzone 3 VR.cmd" -Mode Headset -Aim Left`. Valid values are `Right`, `Left` and `Head`.
+
+In the simulator, enter gameplay, open PowerShell in `K3VR` and run the following with right-hand aim selected. Hand angles in the simulator are relative to the simulated headset.
+
+```powershell
+.\Set-Pose.ps1 -Yaw 0 -Pitch 0 -Hand Right
+.\Set-Pose.ps1 -Hand Right -HandYaw 16 -HandPitch -7 -Fire
+.\Set-Pose.ps1 -Yaw -10 -Hand Right -HandYaw 26 -HandPitch -7
+```
+
 ## Start playing
 
-Double-click **Play Killzone 3 VR.cmd** and choose a preset. The first launch compiles a game module and prepares shaders. This can take half an hour or longer. Keep the console open. The launcher also works with a separate writable game directory via `-GameRoot`. Use a fresh installation for a different copy.
+Select **Play** in the app or run **Play Killzone 3 VR.cmd** for the console presets. The first launch compiles a game module and prepares shaders. This can take half an hour or longer. If using the console, keep it open. The launcher also works with a separate writable game directory via `-GameRoot`. Use a fresh installation for a different copy.
 
 | Key | Preset | Requested pixels per eye | Game limit |
 | --- | --- | ---: | ---: |
@@ -68,7 +90,7 @@ Use K3XPC's normal gamepad, mouse or keyboard, or try the OpenXR Touch and Index
 | Action | OpenXR input |
 | --- | --- |
 | Walk, turn | Left stick, right stick |
-| Fire, aim down sights | Right trigger, left trigger |
+| Fire, aim down sights | Firing trigger, opposite trigger |
 | Cover, grenade | Left grip, right grip |
 | Jump or confirm, interact or go back | Right A, right B |
 | Reload, switch weapon | Left X, left Y (left A, left B on Index) |
@@ -77,7 +99,7 @@ Use K3XPC's normal gamepad, mouse or keyboard, or try the OpenXR Touch and Index
 | Pause | Left menu or right A and B together |
 | Reset the head baseline | F7 or both stick clicks |
 
-Stick turns add to head aim. The game retains its pitch limits. The compositor handles roll. There is no positional leaning or independent hand aiming. Use seated play. Stop if tracking, depth or frame delivery feels uncomfortable.
+Stick turns add to head aim. The game retains its pitch limits. The compositor handles roll. Positional leaning is unsupported. Use seated play. Stop if tracking, depth or frame delivery feels uncomfortable.
 
 ## Adjust resolution and depth
 

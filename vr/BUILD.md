@@ -4,7 +4,7 @@ The fork contains the OpenXR bridge in `runtime/src/k3vr.inl` and hooks in K3XPC
 
 ## Build environment
 
-Use an x64 Visual Studio developer shell, MSVC build tools, Windows SDK, CMake 3.25 or later, Ninja, Git, the Vulkan SDK with glslc and SPIR-V headers, and Python 3.11 or later. Use the clang-cl and lld-link from the official K3XPC 1.2.1 Windows ZIP. That package also supplies the SDK and tools used to build a player's game module.
+Use an x64 Visual Studio developer shell, MSVC build tools, Windows SDK, CMake 3.25 or later, Ninja, Git, the Vulkan SDK with glslc and SPIR-V headers, Python 3.11 or later and the .NET Framework 4.8 developer pack. Use the clang-cl and lld-link from the official K3XPC 1.2.1 Windows ZIP. That package also supplies the SDK and tools used to build a player's game module.
 
 The commands below start in the parent of the K3XPC-vr checkout. Save [K3XPC-1.2.1.zip](https://github.com/dodoflump/K3XPC/releases/download/v1.2.1/K3XPC-1.2.1.zip) there. Verify that the upstream SHA-256 matches before running the compiler.
 
@@ -38,12 +38,17 @@ For the Windows release, glslc in Arch WSL compiled the utility shader include f
 ## Create the release ZIP
 
 ```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File K3XPC-vr/vr/launcher/Build.ps1
 python K3XPC-vr/vr/package.py --stock K3XPC-1.2.1.zip --xr OpenXR-SDK --simulator OpenXR-Simulator/bin/openxr_simulator.dll --out dist
 ```
 
 The packager verifies the stock ZIP and selects the SDK, build tools, compiler and notices from it. It adds the VR executable, loader, simulator and explicit launcher files. It never traverses a player's installation. Verify the ZIP and SHA-256 file and follow the [installation guide](K3VR/README.md) in an empty folder.
 
+The launcher build invokes the Windows Framework compiler and runs a save and reload test in a temporary profile under `build/launcher`. An installed Microsoft.NETFramework.ReferenceAssemblies.net48 NuGet package can supply the compiler references instead of a developer pack.
+
 ## Implementation notes
+
+- The launcher passes `-Aim Right`, `-Aim Left` or `-Aim Head` to the PowerShell script. The runtime reads `KZ_VR_AIM` (1, 2 or 0). When a hand is available, the game receives its aim orientation. The renderer removes the hand offset from the view and places the green marker in the projection. Dropped tracking falls back to the headset.
 
 - K3XPC keeps its original OpenXR-independent game module ABI. The Vulkan backend selects the runtime's graphics adapter and imports the required instance and device extensions. It copies each game eye before desktop composition. The source packs rows 0–719 and 750–1469 of 1472 at base resolution.
 - The XR loop waits for predicted display times on a separate thread. The game and XR share the Vulkan queue and serialize submissions on the same mutex. The loop can submit a previous frame when no new game frame is available.

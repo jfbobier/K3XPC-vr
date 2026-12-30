@@ -1,21 +1,21 @@
 # K3XPC VR
 
-A Windows OpenXR mod for seated, single-player Killzone 3. This community fork of [dodoflump/K3XPC 1.2.1](https://github.com/dodoflump/K3XPC/releases/tag/v1.2.1) sends the game's own stereo views to OpenXR. Turn your head to aim, walk with the left stick and turn with the right.
+A Windows OpenXR mod for seated, single-player Killzone 3. This community fork of [dodoflump/K3XPC 1.2.1](https://github.com/dodoflump/K3XPC/releases/tag/v1.2.1) sends the game's own stereo views to OpenXR. Aim with the right or left controller while looking around, or use head aim.
 
 **[Download the Windows x64 release](https://github.com/jfbobier/K3XPC-vr/releases/latest)** · [Installation and controls](vr/K3VR/README.md) · [Test results](vr/K3VR/TESTS.md) · [Build from source](vr/BUILD.md)
 
 ## Quick start
 
 1. Use your own game and update 1.14. This release targets the European BCES01007 layout. The release includes no game files.
-2. Extract **K3XPC-1.2.1-vr.1-win64.zip** next to your existing `game` directory, or follow the [extracted disc instructions](vr/K3VR/README.md#extracted-disc-and-update). Keep the launcher next to the K3VR folder.
-3. Run **Play Killzone 3 VR.cmd**. Choose **1** for the included simulator, **2** for a connected OpenXR headset or **3** for the experimental RTX 5090 profile. Allow time for the first local game build and shader compilation.
+2. Extract **K3XPC-1.2.1-vr.2-win64.zip** next to your existing `game` directory, or follow the [extracted disc instructions](vr/K3VR/README.md#extracted-disc-and-update). Keep the launcher next to the K3VR folder.
+3. Run **Killzone VR Settings.exe** (.NET Framework 4.8). Choose Simulator, Headset or RTX 5090. Set the resolution, FPS cap and aiming hand, then press Play. Allow time for the first local game build and shader compilation.
 4. Start a single-player campaign. The floating screen switches to an immersive view when the game allows camera control. Press **F7** to recenter.
 
-The launchers support a normal gamepad, keyboard and mouse, plus OpenXR Touch and Index bindings. The right trigger fires and the left trigger aims down sights. Head motion controls yaw and pitch. The mod does not support positional leaning or independent hand aiming.
+The launchers support a normal gamepad, keyboard and mouse, plus OpenXR Touch and Index bindings. The selected hand fires, the other trigger operates the sights. Right is the default. Use the green dot to aim on foot. The console launcher still defaults to head aim. Tracking controls orientation only.
 
 ## What has been tested
 
-The opening campaign was tested on a Radeon 780M through the OpenXR Simulator. Simulated head turns moved the soldier's aim. Simulated sticks and trigger reached the game. Menus, pause and movie fallback were exercised. A physical headset, physical motion controllers and Apple Vision Pro streaming still need validation.
+The opening campaign was tested on a Radeon 780M through the OpenXR Simulator. Simulated head turns moved the soldier's aim. In Botzone the simulated right controller aimed and fired off-center while head turns moved the view independently. Menus, pause and movie fallback were exercised. A physical headset, physical motion controllers and Apple Vision Pro streaming still need validation.
 
 The 5090 preset requests 3840 × 2160 per eye and a game limit of 100 fps. Each eye normally starts at 1920 × 2160 before horizontal upscaling. Actual performance on a 5090 is unknown. The included **Measure VR.cmd** separates fresh game frames from repeated submissions.
 

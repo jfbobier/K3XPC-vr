@@ -20,3 +20,9 @@ The staging build ran on Windows with a Radeon 780M and the bundled OpenXR Simul
 These figures are means of roughly three-second reports in focused stereo gameplay. The actions differ between runs. The simulator reduces post-processing and anti-aliasing settings. At 4K the integrated GPU stalled, some abrupt head motion was lost and the view occasionally reverted to screen mode. The integrated GPU is suitable for monitor-based functional checks only.
 
 A physical headset, physical motion controllers, RTX 5090 and Apple Vision Pro streaming remain untested. Validate comfort, controller bindings, eye order, latency and actual fresh-frame delivery on the intended hardware.
+
+## Controller aiming in Botzone
+
+At 960 × 540 per eye the right-hand simulator test began with the camera and weapon near −35° yaw. With the headset stationary, a hand offset of 18° right and 8° down moved the weapon near −17°, −8°. A second offset of 26° left and 14° down moved it near −61°, −14°. Firing at both offsets reduced ammunition from 192 to 190. An impact appeared near the green marker. Turning the simulated head left by 14° while holding the controller direction steady moved the view near −49° while the weapon held near −61°.
+
+The launcher checks cover both games, three profiles, three aiming choices, the initial right-hand selection and saved settings.

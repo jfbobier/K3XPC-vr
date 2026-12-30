@@ -9,6 +9,7 @@
 #include "pad_share.h"
 #include "port_settings.h"
 #include "k3vr.h"
+namespace k3vr { Look cameraOffset(); void markAim(float,float,float,float,float,float); }
 #include "services.h"
 #include <cmath>
 #include <cstring>
@@ -428,8 +429,23 @@ static float eye_in_body[6]; static u64 eye_time; static u32 player_rep;
 static u32 camera_rep(PPUContext& ctx, u8* base, u32 who) { u32 a = guest_virtual(ctx, base, who, 0x130); for (u32 o : { 0x6Cu, 0x150u, 0x14u, 0xDCu }) { if (!mem_ok(a)) return 0; a = ld32(P(a + o)); } return mem_ok(a) ? a : 0; }
 HOOK(005D1030) { // (a character's rep, the frame): what hangs on his skeleton is placed
     const u32 rep = (u32)ctx.r[3]; orig_005D1030(ctx, base); const u32 who = ld32(P(rep + 0x12C)); if (!who || who != player_body) return; const u32 cam = camera_rep(ctx, base, who); if (!cam) return;
-    const Basis b = basis(rep + 0x60), c = basis(cam + 0x60); player_rep = rep; std::lock_guard g(late_lock);
+    const Basis b = basis(rep + 0x60); Basis c = basis(cam + 0x60); player_rep = rep; std::lock_guard g(late_lock);
     for (int i = 0; i < 3; i++) { const float* r = b.m + i * 3; eye_in_body[i] = (c.m[9] - b.m[9]) * r[0] + (c.m[10] - b.m[10]) * r[1] + (c.m[11] - b.m[11]) * r[2]; eye_in_body[3 + i] = c.m[0] * r[0] + c.m[1] * r[1] + c.m[2] * r[2]; } eye_time = now_ms();
+    // Only the view is turned back toward the head. The character, weapon
+    // and game's firing tests remain oriented along the selected hand.
+    if(auto delta=k3vr::cameraOffset();delta.active){
+        const Basis gun=c;
+        turn_about(c,gun.m+9,gun.m,delta.up,delta.right);
+        for(int i=0;i<9;i++)stf(cam+0x60+i/3*16+i%3*4,c.m[i]);
+        const auto dot=[&](int k){return gun.m[3]*c.m[k]+gun.m[4]*c.m[k+1]+gun.m[5]*c.m[k+2];};
+        const float z=dot(3);
+        float tangent=tanf(port_settings().fov * .00872664626f);
+        if(tangent<=.05f||tangent>4.f)tangent=1.428148f;
+        auto yawDeg=[](const Basis& v){return atan2f(v.m[3],v.m[4])*57.29578f;};
+        auto pitchDeg=[](const Basis& v){return asinf(std::clamp(v.m[5],-1.f,1.f))*57.29578f;};
+        k3vr::markAim(z>.03f?dot(0)/(z*tangent):5.f,z>.03f?-dot(6)/(z*tangent)*16.f/9.f:5.f,
+                      yawDeg(gun),pitchDeg(gun),yawDeg(c),pitchDeg(c));
+    }
     if (cam_logs()) kz_log("%llu view yaw %.4f pitch %.4f body yaw %.4f at %.3f %.3f %.3f turned %.4f %.4f mouse %lld", now_ms(), atan2f(c.m[3], c.m[4]) * 57.29578f, asinf(std::min(std::max(c.m[5], -1.f), 1.f)) * 57.29578f, atan2f(b.m[3], b.m[4]) * 57.29578f, c.m[9], c.m[10], c.m[11], turn_now.yaw, turn_now.pitch, moved_x.load());
 }
 struct Lent { u32 list = 0, own = 0; std::vector<std::pair<u32, u32>> was; }; static std::map<u32, Lent> lent; // per record: the entries' own addresses, and our copies
