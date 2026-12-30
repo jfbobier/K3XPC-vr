@@ -8,6 +8,7 @@
 #include "pad.h"
 #include "pad_share.h"
 #include "port_settings.h"
+#include "k3vr.h"
 #include "services.h"
 #include <cmath>
 #include <cstring>
@@ -226,10 +227,13 @@ static void custom_look(u32 at, u32 px, u32 py) { // what the stick turns: the p
 // The game's logic, aiming included, runs a few times a second, and frames show a blend of its last two states. For a stick that is fine; a mouse has to move the view in the very next frame. So each
 // frame gets what the blend lacks: all the mouse has turned until now, minus the part of it that is in the blend.
 static struct Late { double yaw[2]{}, pitch[2]{}; s64 mx = 0, my = 0; double kx = 0, ky = 0, at = 0, lo = 0, hi = 0; u64 time = 0, ticks = 0; bool on = false, took = false; } late; static std::mutex late_lock;
+static thread_local k3vr::Look headStep;
 HOOK(004DDA48) { // (joystick, float* right, float* up, curve)
     const u32 at = (u32)ctx.r[3], px = (u32)ctx.r[4], py = (u32)ctx.r[5]; orig_004DDA48(ctx, base); custom_look(at, px, py); Joy* j = joy(at); if (!j || !has_keys(at)) return; if (cx.kind) player_at = at; if (cx.kind == 1) late.took = true;
-    if (!j->dx && !j->dy) return; const float dt = cx.dt > 1e-4f ? cx.dt : last_dt.load(); const auto ok = [](float v) { return v > .1f && v < 5000; }; const float vx = ok(cx.vx) ? cx.vx : 120, vy = ok(cx.vy) ? cx.vy : 90; // where the speeds are not known: a soldier's
-    const float deg = cx.kind == 1 ? .005f * mouse_speed * aim_now : .005f * vehicle_speed; stf(px, ldf(px) + j->dx * deg / (vx * dt)); stf(py, ldf(py) + (invert_y ? 1 : -1) * j->dy * deg / (vy * dt));
+    const auto delta = cx.kind ? k3vr::consume(game_listens() && !kz3_film_on() && !kz3_split(),cx.kind==2) : k3vr::Look{};
+    if(cx.kind==1) headStep=delta;
+    if (!j->dx && !j->dy && !delta.active) return; const float dt = cx.dt > 1e-4f ? cx.dt : last_dt.load(); const auto ok = [](float v) { return v > .1f && v < 5000; }; const float vx = ok(cx.vx) ? cx.vx : 120, vy = ok(cx.vy) ? cx.vy : 90; // where the speeds are not known: a soldier's
+    const float deg = cx.kind == 1 ? .005f * mouse_speed * aim_now : .005f * vehicle_speed; stf(px, ldf(px) + (j->dx * deg + delta.right) / (vx * dt)); stf(py, ldf(py) + ((invert_y ? 1 : -1) * j->dy * deg + delta.up) / (vy * dt));
 }
 // A pointer to what bends the stick's turning towards targets, or smooths it, is out of the way while the mouse steers.
 struct Without { u32 at, was; bool on; Without(u32 a, bool mouse) : at(a), was(ld32(P(a))), on(mouse && was) { if (on) st32(P(at), 0); } ~Without() { if (on && !ld32(P(at))) st32(P(at), was); } };
@@ -299,11 +303,11 @@ HOOK(0069A078) { // the soldier's turning: (controller, seconds). +20 the soldie
     if (user) { camera_angles(ctx, base, who); aiming_now = aims(ctx, base, who); Within w(1, 0, 0, dt, false); orig_0069A078(ctx, base); return; } // the second player of a split screen game
     player_body = who; soldier_self = self; me_x = ldf(who + 0xD0); me_y = ldf(who + 0xD4); me_z = ldf(who + 0xD8); me_dir = atan2f(ldf(who + 0xB0), ldf(who + 0xB4)) * 57.29578f;
     camera_angles(ctx, base, who); const bool aiming = aiming_now = aims(ctx, base, who); aim_now = aiming ? aim_speed / 100 : 1.f; if (aim_scaled) aim_now *= zoom_factor(ctx, base, who, mem_ok(data) ? ld32(P(data + 0xAC)) : 0);
-    late.took = false; { Within w(1, mem_ok(data) ? ldf(data + 0x2C0) * sens(0) : 0, mem_ok(data) ? ldf(data + 0x9C) * sens(1) : 0, dt, mouse); Without help(self + 0x34C, mouse); orig_0069A078(ctx, base); }
+    headStep={}; late.took = false; { Within w(1, mem_ok(data) ? ldf(data + 0x2C0) * sens(0) : 0, mem_ok(data) ? ldf(data + 0x9C) * sens(1) : 0, dt, mouse); Without help(self + 0x34C, mouse || k3vr::predict().active); orig_0069A078(ctx, base); }
     if (Joy* j = player_joy()) {
-        const double deg = .005 * mouse_speed * aim_now, lo = ldf(who + 0x1C4) * 57.29578, hi = ldf(who + 0x1C8) * 57.29578; std::lock_guard g(late_lock); auto& l = late; l.on = l.took && mouse; l.time = now_ms(); l.ticks++; l.kx = deg; l.ky = invert_y ? deg : -deg; l.lo = lo; l.hi = hi;
-        const double up = j->dy * l.ky; l.at = ldf(self + 0xA0) * 57.29578; l.mx = j->mx; l.my = j->my; l.yaw[0] = l.yaw[1]; l.pitch[0] = l.pitch[1];
-        if (l.took) { l.yaw[1] += j->dx * l.kx; double by = up; if (lo < hi) { if (l.at >= hi - 1e-3 && up > 0) by = 0; if (l.at <= lo + 1e-3 && up < 0) by = 0; } l.pitch[1] += by; }
+        const double deg = .005 * mouse_speed * aim_now, lo = ldf(who + 0x1C4) * 57.29578, hi = ldf(who + 0x1C8) * 57.29578; std::lock_guard g(late_lock); auto& l = late; l.on = l.took && (mouse || headStep.active); l.time = now_ms(); l.ticks++; l.kx = deg; l.ky = invert_y ? deg : -deg; l.lo = lo; l.hi = hi;
+        const double up = j->dy * l.ky + headStep.up; l.at = ldf(self + 0xA0) * 57.29578; l.mx = j->mx; l.my = j->my; l.yaw[0] = l.yaw[1]; l.pitch[0] = l.pitch[1];
+        if (l.took) { l.yaw[1] += j->dx * l.kx + headStep.right; double by = up; if (lo < hi) { if (l.at >= hi - 1e-3 && up > 0) by = 0; if (l.at <= lo + 1e-3 && up < 0) by = 0; } l.pitch[1] += by; }
     }
     if (cam_logs()) kz_log("%llu tick dt %.4f mouse %lld %lld pitch %.4f yaw %.4f on %d aim %d limits %.1f %.1f sprint %d eye %.2f times %.4f", now_ms(), dt, late.mx, late.my, late.at, me_dir.load(), late.on, aiming, late.lo, late.hi, P(self + 0x40A)[0], ldf(who + 0xD8), aim_now);
 }
@@ -414,7 +418,7 @@ static bool late_turn(u32 who, float blend, double& yaw, double& pitch) {
     auto& l = late; auto& t = turn_now; const float a = std::min(std::max(blend, 0.f), 1.f);
     if (t.used.count(who) || t.a != a || t.time != l.ticks) {
         t.used.clear(); t.yaw = t.pitch = 0; t.a = a; t.time = l.ticks; double mx, my; t.on = l.on && now_ms() - l.time <= 200 && game_listens() && !tab_open; mouse_at(moment_used = frame_moment(t.on), mx, my); pace_note(12, moment_used); timeline("mouse read");
-        if (t.on) { t.yaw = l.yaw[1] + (mx - l.mx) * l.kx - (l.yaw[0] + (l.yaw[1] - l.yaw[0]) * a); double more = (my - l.my) * l.ky; if (l.lo < l.hi) more = std::min(std::max(l.at + more, l.lo), l.hi) - l.at; t.pitch = l.pitch[1] + more - (l.pitch[0] + (l.pitch[1] - l.pitch[0]) * a); }
+        if (t.on) { auto delta=k3vr::predict(); t.yaw = delta.right + l.yaw[1] + (mx - l.mx) * l.kx - (l.yaw[0] + (l.yaw[1] - l.yaw[0]) * a); double more = delta.up + (my - l.my) * l.ky; if (l.lo < l.hi) more = std::min(std::max(l.at + more, l.lo), l.hi) - l.at; t.pitch = l.pitch[1] + more - (l.pitch[0] + (l.pitch[1] - l.pitch[0]) * a); }
     }
     t.used.insert(who); yaw = t.yaw; pitch = t.pitch; return t.on;
 }

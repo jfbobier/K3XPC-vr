@@ -8,3 +8,8 @@ last_run.log
 ls_dump.bin
 bug_reports
 play/
+vr/K3VR/Local/
+vr/K3VR/Engine/
+vr/K3VR/Simulator/*.dll
+*.zip
+*.zip.sha256

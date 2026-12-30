@@ -26,6 +26,7 @@
 #include <SDL3/SDL_vulkan.h>
 #endif
 
+#include "../k3vr.inl"
 bool pace_on(); u64 pace_due(u64 world, u64 ready); void pace_note(u32 what, u64 value); /* pacing.cpp */ u32 cpu_count();
 namespace rsx {
 static const bool slow_on = getenv("KZ_TIMELINE_SLOW") != nullptr; Slow::Slow(const char* w, u32 k) : what(w), n(k), t0(slow_on ? gcm_time_ns() : 0) {} Slow::~Slow() { if (slow_on) if (const u64 d = gcm_time_ns() - t0; d > 1500000) { timeline(what, n, (u32)d); kz_log("slow step: %s (%u) %.1f ms", what, n, d / 1e6); } }
@@ -410,7 +411,7 @@ static void swap_create() {
     ci.imageExtent = { swap_w, swap_h }; ci.imageArrayLayers = 1; ci.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | (screen_shot() ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0); ci.preTransform = c.currentTransform; ci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR; ci.clipped = VK_TRUE; ci.oldSwapchain = swap;
     // The engine paces itself on its own vertical blank, so the display must never hold the recorder back: newest image wins, without tearing. UNCAPPED shows each image at once
     // (it may tear): with MAILBOX NVIDIA's driver held a window to the monitor's refresh (144 of some 210 frames a second).
-    auto has = [&](VkPresentModeKHR m) { return std::count(pm.begin(), pm.end(), m) != 0; }; present_free = port_settings().fps == -1;
+    auto has = [&](VkPresentModeKHR m) { return std::count(pm.begin(), pm.end(), m) != 0; }; present_free = k3vr::enabled || port_settings().fps == -1;
     ci.presentMode = (present_free || careful) && has(VK_PRESENT_MODE_IMMEDIATE_KHR) ? VK_PRESENT_MODE_IMMEDIATE_KHR : has(VK_PRESENT_MODE_MAILBOX_KHR) ? VK_PRESENT_MODE_MAILBOX_KHR : VK_PRESENT_MODE_FIFO_KHR;
     { static int told = -1; if (told != (int)ci.presentMode) { told = (int)ci.presentMode; kz_log("display: %s", told == 0 ? careful && !present_free ? "each frame is shown at once, until the game is started again: the display had stopped giving images back" : "each frame is shown at once (UNCAPPED)" : told == 1 ? "the newest frame is shown at each refresh" : "frames wait for the refresh"); } }
 #ifdef _WIN32
@@ -580,13 +581,14 @@ static void record(Batch& b) {
         static u32 shown; u32 want = win_size; if (pace_on()) {
             const bool free = port_settings().fps == -1, again = swap_again.exchange(false); { std::lock_guard g(show_lock); if (!asked.any || again || asked.size != want || asked.hdr != b.present.hdr || asked.free != free) { asked = { want, b.present.hdr, free, true }; rebuild = true; dry_now = in_a_row_told; show_cv.notify_all(); } }
             if (!shower.joinable()) shower = std::thread(shower_main);
-        } else if (!swap || want != shown || swap_again.exchange(false) || b.present.hdr != hdr_asked || present_free != (port_settings().fps == -1)) { hdr_asked = b.present.hdr; swap_create(); shown = want; }
+        } else if (!swap || want != shown || swap_again.exchange(false) || b.present.hdr != hdr_asked || present_free != (k3vr::enabled || port_settings().fps == -1)) { hdr_asked = b.present.hdr; swap_create(); shown = want; }
         if (swap_w && swap_h && early_image.image != ~0u) { image = early_image.image; acquire = early_image.ready; early_image.image = ~0u; }
         else if (pace_on() || (swap_w && swap_h)) {
             static const u64 patience = [] { const char* e = getenv("KZ_ACQUIRE_WAIT"); return e ? (u64)(atof(e) * 1e6) : 250000000ull; }(); const u64 asked = gcm_time_ns(); VkResult r = next_image(patience, &acquire, &image); pace_note(8, gcm_time_ns() - asked); if (const u64 took = gcm_time_ns() - asked; took > (pace_on() ? 12000000u : 3000000u)) { timeline("acquire", (u32)r, (u32)took); static u32 n; if (++n <= 20 || n % 100 == 0) kz_log("display: %.1f ms for a free image (%u, result %d, window %s)", took / 1e6, n, r, window_front() ? "in front" : "not in front"); }
             if (pace_on() ? r != VK_SUCCESS : r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT) { shown = ~0u; image = ~0u; } else if (r == VK_ERROR_SURFACE_LOST_KHR) { surface_again(); image = ~0u; } else if (r == VK_TIMEOUT || r == VK_NOT_READY) image = ~0u; else if (r < 0) VKC(r);
         }
     }
+    const bool toXR = k3vr::copyScene(cb,b.present);
     if (image != ~0u) {
         VkImage t = swap_images[image]; VkImageMemoryBarrier m{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER }; m.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; m.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL; m.srcQueueFamilyIndex = m.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED; m.image = t; m.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
         vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &m);
@@ -657,7 +659,7 @@ static void record(Batch& b) {
         static VkSemaphore none; static const u64 one = 1; static VkTimelineSemaphoreSubmitInfo tl{ VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO }; static const VkPipelineStageFlags all = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
         if (!none) { VkSemaphoreTypeCreateInfo ty{ VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO }; ty.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE; VkSemaphoreCreateInfo n{ VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &ty }; VKC(vkCreateSemaphore(vk.dev, &n, nullptr, &none)); kz_log("test: the GPU waits from here on"); }
         tl.waitSemaphoreValueCount = 1; tl.pWaitSemaphoreValues = &one; si.pNext = &tl; si.waitSemaphoreCount = 1; si.pWaitSemaphores = &none; si.pWaitDstStageMask = &all; }
-    VKC(vkResetFences(vk.dev, 1, &b.fence)); { Slow t("queue submit", 0); const u64 t0 = gcm_time_ns(); std::lock_guard g(queue_lock); pace_note(7, gcm_time_ns() - t0); VKC(vkQueueSubmit(vk.queue, 1, &si, b.fence)); } if (screen_shot()) shot_write(b.present);
+    VKC(vkResetFences(vk.dev, 1, &b.fence)); { Slow t("queue submit", 0); const u64 t0 = gcm_time_ns(); std::lock_guard g(queue_lock); pace_note(7, gcm_time_ns() - t0); VKC(vkQueueSubmit(vk.queue, 1, &si, b.fence)); if(toXR) k3vr::publish(b.present); } if (screen_shot()) shot_write(b.present);
     if (static const bool log = getenv("KZ_PRESENT_LOG") != nullptr; log && image != ~0u) { LARGE_INTEGER q; QueryPerformanceCounter(&q); kz_log("present %lld", q.QuadPart); } // pacing measurements
     if (image != ~0u && !pace_on()) show(image);
     else if (image != ~0u) {
@@ -689,6 +691,7 @@ void vk_init(const InitOptions& o) {
         layers.push_back("VK_LAYER_KHRONOS_validation"); ext.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
     }
     VkApplicationInfo ai{ VK_STRUCTURE_TYPE_APPLICATION_INFO }; ai.apiVersion = VK_API_VERSION_1_1; ai.pApplicationName = "kz2";
+    if(o.window && k3vr::opt("K3VR",0) && !k3vr::initialize(ext,ai.apiVersion)) kz_log("K3VR: XR unavailable, desktop only");
     VkInstanceCreateInfo ii{ VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO }; ii.pApplicationInfo = &ai; ii.enabledExtensionCount = (u32)ext.size(); ii.ppEnabledExtensionNames = ext.data(); ii.enabledLayerCount = (u32)layers.size(); ii.ppEnabledLayerNames = layers.data();
     VkValidationFeatureEnableEXT on[] = { VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT }; VkValidationFeaturesEXT vf{ VK_STRUCTURE_TYPE_VALIDATION_FEATURES_EXT }; vf.enabledValidationFeatureCount = 1; vf.pEnabledValidationFeatures = on; if (o.validate) ii.pNext = &vf;
     VKC(vkCreateInstance(&ii, nullptr, &vk.inst));
@@ -697,9 +700,11 @@ void vk_init(const InitOptions& o) {
         VKC(((PFN_vkCreateDebugUtilsMessengerEXT)vkGetInstanceProcAddr(vk.inst, "vkCreateDebugUtilsMessengerEXT"))(vk.inst, &m, nullptr, &messenger));
     }
     if (o.window) surface_make();
+    k3vr::choose();
 
     vkEnumeratePhysicalDevices(vk.inst, &n, nullptr); std::vector<VkPhysicalDevice> pd(n); vkEnumeratePhysicalDevices(vk.inst, &n, pd.data()); int best = -1;
     for (auto p : pd) {
+        if(k3vr::target && p!=k3vr::target) continue;
         VkPhysicalDeviceProperties q; vkGetPhysicalDeviceProperties(p, &q); if (q.apiVersion < VK_API_VERSION_1_1) continue;
         u32 m = 0; vkGetPhysicalDeviceQueueFamilyProperties(p, &m, nullptr); std::vector<VkQueueFamilyProperties> f(m); vkGetPhysicalDeviceQueueFamilyProperties(p, &m, f.data());
         for (u32 i = 0; i < m; i++) { VkBool32 can = VK_TRUE; if (surface) vkGetPhysicalDeviceSurfaceSupportKHR(p, i, surface, &can); int score = q.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 2 : 1; if (can && f[i].queueFlags & VK_QUEUE_GRAPHICS_BIT && score > best) { best = score; vk.phys = p; vk.family = i; vk.props = q; } }
@@ -737,8 +742,9 @@ void vk_init(const InitOptions& o) {
         const char* e = getenv("KZ_POST_NATIVE"); vk.cuts = fc.shaderRoundingModeRTZFloat32 && fc.shaderDenormFlushToZeroFloat32 && !(e && *e == '0'); if (vk.cuts) ext.push_back(VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME); // the post effects count with the card's own floats; only where every result was compared (docs/POST_KZ3.md)
         vk.depth_direct = by.driverID == VK_DRIVER_ID_MESA_RADV; } // its 32-bit depth is read where it is, rounded to 24 bits by the program; AMD's own driver keeps the copies (depth_test.cpp)
     vk.depth_direct |= d24; if (const char* e = getenv("KZ_DEPTH_DIRECT")) vk.depth_direct = *e != '0';
+    if(k3vr::enabled && !k3vr::extensions(ext,1)) k3vr::enabled=false;
     VkDeviceCreateInfo di{ VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO }; di.queueCreateInfoCount = 1; di.pQueueCreateInfos = &qi; di.enabledExtensionCount = (u32)ext.size(); di.ppEnabledExtensionNames = ext.data(); di.pEnabledFeatures = &f; void* chain = nullptr; if (vk.real_half) chain = &f16; if (vk.eds) { ed.pNext = chain; chain = &ed; } if (vk.conditional) { cr.pNext = chain; chain = &cr; } if (vk.halves) { gl.pNext = chain; chain = &gl; } di.pNext = chain;
-    if (VkPhysicalDeviceTimelineSemaphoreFeatures tl{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES, (void*)di.pNext, VK_TRUE }; getenv("KZ_GPU_WAITS")) { di.pNext = &tl; VKC(vkCreateDevice(vk.phys, &di, nullptr, &vk.dev)); } else VKC(vkCreateDevice(vk.phys, &di, nullptr, &vk.dev)); vkGetDeviceQueue(vk.dev, vk.family, 0, &vk.queue); if (metadata) hdr_metadata = (PFN_vkSetHdrMetadataEXT)vkGetDeviceProcAddr(vk.dev, "vkSetHdrMetadataEXT");
+    if (VkPhysicalDeviceTimelineSemaphoreFeatures tl{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES, (void*)di.pNext, VK_TRUE }; k3vr::timeline || getenv("KZ_GPU_WAITS")) { di.pNext = &tl; VKC(vkCreateDevice(vk.phys, &di, nullptr, &vk.dev)); } else VKC(vkCreateDevice(vk.phys, &di, nullptr, &vk.dev)); vkGetDeviceQueue(vk.dev, vk.family, 0, &vk.queue); if (metadata) hdr_metadata = (PFN_vkSetHdrMetadataEXT)vkGetDeviceProcAddr(vk.dev, "vkSetHdrMetadataEXT");
 #ifndef _WIN32
     if (clocks) calibrate = (PFN_vkGetCalibratedTimestampsEXT)vkGetDeviceProcAddr(vk.dev, "vkGetCalibratedTimestampsEXT");
 #endif
@@ -773,10 +779,12 @@ void vk_init(const InitOptions& o) {
     VkDescriptorPoolSize ps[] = { { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1 }, { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 2 } }; VkDescriptorPoolCreateInfo dp{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO }; dp.maxSets = 1; dp.poolSizeCount = 2; dp.pPoolSizes = ps; VkDescriptorPool pool; VKC(vkCreateDescriptorPool(vk.dev, &dp, nullptr, &pool));
     VkDescriptorSetAllocateInfo da{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO }; da.descriptorPool = pool; da.descriptorSetCount = 1; da.pSetLayouts = &set_state; VKC(vkAllocateDescriptorSets(vk.dev, &da, &state_set));
     VkDescriptorBufferInfo bi[3] = { { vmem.b, 0, MIRROR_SIZE + VRING_SIZE }, { ring.b, 0, 16384 }, { ring.b, 0, 16384 } }; VkWriteDescriptorSet w[3]; for (u32 i = 0; i < 3; i++) { w[i] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET }; w[i].dstSet = state_set; w[i].dstBinding = i; w[i].descriptorCount = 1; w[i].descriptorType = i ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; w[i].pBufferInfo = &bi[i]; } vkUpdateDescriptorSets(vk.dev, 3, w, 0, nullptr);
+    if(k3vr::enabled && !k3vr::start(queue_lock)) kz_log("K3VR: session unavailable, desktop only");
     quit = false; recorder = std::thread(recorder_main); batch_open();
 }
 void vk_shutdown() {
     batch_wait(cur->id); { std::lock_guard g(work_mutex); quit = true; } work_cv.notify_all(); recorder.join();
+    k3vr::stop();
     if (shower.joinable()) { bool idle; { std::unique_lock g(show_lock); fetch = rebuild = false; show_quit = true; show_cv.notify_all(); idle = show_cv.wait_for(g, std::chrono::seconds(3), [] { return shower_gone; }); }
         if (!idle) { kz_log("display: the driver has not come back; the game ends without waiting for it"); shower.detach(); return; } shower.join(); } vkDeviceWaitIdle(vk.dev);
 }

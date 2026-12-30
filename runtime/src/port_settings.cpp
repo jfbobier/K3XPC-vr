@@ -62,9 +62,15 @@ void port_settings_load() {
     // A laptop's own 2880x1800 is far too much for graphics built into the processor. Everything can be chosen in the menu as before, and what is saved stays
     if (!settings[GFX_RESOLUTION].now && gpu_integrated()) { weak = true; kz_log("port settings: integrated graphics: at most 1080 lines until a resolution is chosen"); }
     if (const char* e = getenv("KZ_ASPECT")) { int v = atoi(e); if (!settings[GFX_ASPECT].valid(v)) kz_fatal(nullptr, "KZ_ASPECT=%s: expected 0 (the screen's), 1 (16:9), 2 (16:10), 3 (21:9) or 4 (32:9)", e); settings[GFX_ASPECT].now = v; settings[GFX_ASPECT].fixed = true; }
-    if (const char* e = getenv("KZ_FPS")) { int v = atoi(e); if (!settings[GFX_FPS].valid(v) && v != 240) kz_fatal(nullptr, "KZ_FPS=%s: expected 30, 45, 60, 75, 90, 120, 0 for the monitor's refresh, -2 for half of it, -1 for no limit (240 for measurements)", e); settings[GFX_FPS].now = v; settings[GFX_FPS].fixed = true; }
+    if (const char* e = getenv("KZ_FPS")) { int v = atoi(e); if (!settings[GFX_FPS].valid(v) && v != 240 && !(v == 100 && getenv("K3VR"))) kz_fatal(nullptr, "KZ_FPS=%s: expected 30, 45, 60, 75, 90, 120, 0 for the monitor's refresh, -2 for half of it, -1 for no limit (240 for measurements)", e); settings[GFX_FPS].now = v; settings[GFX_FPS].fixed = true; }
     if (const char* e = getenv("KZ_LOD")) { int v = atoi(e); if (v < 1 || v > 2000) kz_fatal(nullptr, "KZ_LOD=%s: expected per cent, 1 to 2000", e); settings[GFX_LOD].now = v; settings[GFX_LOD].fixed = true; } // tests: also beyond the slider
     if (const char* e = getenv("KZ_FULLSCREEN"); e && *e == '1' && settings[GFX_DISPLAY].now == 0) settings[GFX_DISPLAY].now = 1; // older start scripts: never a window
+    if(getenv("K3VR")) {
+        settings[GFX_DISPLAY].now=0;
+        settings[GFX_HDR].now=0;
+        settings[GFX_SATURATION].now=100;
+        settings[GFX_FOV].now=std::clamp(getenv("K3VR_FOV")?atoi(getenv("K3VR_FOV")):110,80,135);
+    }
     PortSettings p = port_settings(); kz_log("port settings: %dx%d (%s), %d fps, MSAA %d, post effects %d, field of view %d, weapon %d, aiming %d, display %s, vibration %s, shadow maps %d, detail %d%%", p.width, p.height, gfx_value(GFX_ASPECT).c_str(), p.fps, p.msaa, p.post_height, p.fov, p.weapon_fov, p.aim_fov, p.display == 0 ? "windowed" : p.display == 1 ? "borderless" : "fullscreen", p.vibration ? "on" : "off", p.shadows, p.lod);
 }
 static void save() {

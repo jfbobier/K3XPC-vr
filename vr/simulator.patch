@@ -1,0 +1,69 @@
+diff --git a/src/mcp_integration.h b/src/mcp_integration.h
+index 063da91..b40a90e 100644
+--- a/src/mcp_integration.h
++++ b/src/mcp_integration.h
+@@ -948,6 +948,8 @@ struct ControllerPoseCommand {
+     float trigger = 0.0f;  // 0.0-1.0 trigger value
+     bool triggerSet = false;
+     int  buttonA = -1;     // -1=unchanged, 0=released, 1=pressed
++    float stickX = 0.0f, stickY = 0.0f;
++    int stickMs = 0;
+ };
+ 
+ // Check for controller pose command from MCP
+@@ -973,6 +975,9 @@ inline ControllerPoseCommand CheckControllerPoseCommand() {
+         cmd.triggerSet = (cmd.trigger >= 0.0f);
+         if (!cmd.triggerSet) cmd.trigger = 0.0f;
+         cmd.buttonA = o.number("buttonA", -1);
++        cmd.stickX = o.number("stickX", 0.0f);
++        cmd.stickY = o.number("stickY", 0.0f);
++        cmd.stickMs = o.number("stickMs", 0);
+ 
+         McpLogf("Controller pose command: hand=%d pos(%.2f, %.2f, %.2f) yaw=%.2f pitch=%.2f trigger=%.1f",
+                 cmd.hand, cmd.posX, cmd.posY, cmd.posZ, cmd.yaw, cmd.pitch, cmd.trigger);
+diff --git a/src/runtime.cpp b/src/runtime.cpp
+index 786fc6d..d9c7d5d 100644
+--- a/src/runtime.cpp
++++ b/src/runtime.cpp
+@@ -822,6 +822,8 @@ struct ControllerState {
+     XrVector3f angularVelocity; // rad/s
+     float prevYaw;              // Previous yaw for angular velocity
+     float prevPitch;            // Previous pitch for angular velocity
++    XrVector2f virtualStick{};
++    uint64_t virtualStickUntil = 0;
+ };
+ static ControllerState g_leftController = {
+     {-0.2f, -0.3f, -0.4f}, 0.0f, -0.3f, true,  // Position/orientation
+@@ -3707,6 +3709,9 @@ static XrResult XRAPI_PTR xrDestroyInstance_runtime(XrInstance instance) {
+         {
+             std::lock_guard<std::mutex> lock(rt::g_windowMutex);
+             rt::g_persistentWindow = nullptr;
++            // Also drop the session's reference before DLL teardown. The
++            // AMD D3D12 driver must not be released under the loader lock.
++            rt::g_session.previewSwapchain.Reset();
+             rt::g_persistentSwapchain.Reset();
+         }
+         // DestroyWindow only works from the owning thread. Join before returning: the loader
+@@ -5599,10 +5604,22 @@ static XrResult XRAPI_PTR xrWaitFrame_runtime(XrSession session, const XrFrameWa
+             if (ctrlCmd.buttonA >= 0) {
+                 ctrl.primaryPressed = (ctrlCmd.buttonA != 0);
+             }
++            if (ctrlCmd.stickMs > 0) {
++                auto limitAxis = [](float x){return x < -1.f ? -1.f : x > 1.f ? 1.f : x;};
++                ctrl.virtualStick = {limitAxis(ctrlCmd.stickX), limitAxis(ctrlCmd.stickY)};
++                ctrl.virtualStickUntil = GetTickCount64() + (ctrlCmd.stickMs > 5000 ? 5000 : ctrlCmd.stickMs);
++            }
+             mcp::WriteCommandAck("controller_pose", true);
+         }
+     }
+ 
++    // One bounded command per hand. Always release, even if the sender exits.
++    for (auto* ctrl : { &rt::g_leftController, &rt::g_rightController }) {
++        if (ctrl->virtualStickUntil) {
++            if (GetTickCount64() < ctrl->virtualStickUntil) ctrl->thumbstick = ctrl->virtualStick;
++            else { ctrl->thumbstick = {0.f, 0.f}; ctrl->virtualStickUntil = 0; }
++        }
++    }
+     timing.commandApplyMs = GetTickCount64() - commandApplyStart;
+     timing.Mark(4);
+     PollUiPointerCommand();

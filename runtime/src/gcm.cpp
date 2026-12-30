@@ -150,12 +150,12 @@ static std::atomic<u64> blank_ns{ 0 }; u64 gcm_blank_ns() { return blank_ns; } /
 static void vblank_main() {
     SetThreadDescription(GetCurrentThread(), L"vertical blank"); thread_prompt(); timeBeginPeriod(1); static const bool follow = [] { const char* e = getenv("KZ_DISPLAY_SYNC"); return e ? *e != '0' : !getenv("KZ_NO_WINDOW"); }(); // KZ_DISPLAY_SYNC=1: the main monitor's, also without a window (measurements)
     const HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
-    LARGE_INTEGER f, t; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t); const double ntsc = f.QuadPart * 1001.0 / 60000.0; double next = (double)t.QuadPart; bool following = false;
+    LARGE_INTEGER f, t; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t); const bool xrClock = getenv("K3VR") != nullptr; const double ntsc = f.QuadPart * (xrClock ? 1000.0 : 1001.0) / 60000.0; double next = (double)t.QuadPart; bool following = false;
     for (;;) {
         const int fps = game_fps(); const bool uncapped = fps == -1; bool sync = false; const double hz = follow && !uncapped ? display_follow(&sync) : 0, want = uncapped ? 1000 : fps == 0 ? (hz ? hz : 60) : fps < 0 ? (hz ? hz / 2 : 30) : fps == 45 ? 90 : fps <= 60 ? 60 : fps; // blanks a second (the engine counts two of them at 30 and 45)
-        int every = 0; blank_ns = uncapped ? 0 : (u64)(fps <= 0 ? 1e9 / want : 1001e6 / want); if (sync) { const double q = hz / want; const int r = (int)std::lround(q); if (r >= 1 && std::fabs(q - r) < 0.006 * r) every = r; }
+        int every = 0; blank_ns = uncapped ? 0 : (u64)((fps <= 0 || xrClock) ? 1e9 / want : 1001e6 / want); if (sync) { const double q = hz / want; const int r = (int)std::lround(q); if (r >= 1 && std::fabs(q - r) < 0.006 * r) every = r; }
         if (every) { bool ok = true; for (int i = 0; i < every && ok; i++) ok = display_wait(); if (ok) { if (!following) kz_log("display: frames follow the monitor, one engine blank every %d refreshes", every); following = on_display = true; QueryPerformanceCounter(&t); next = (double)t.QuadPart; vblanks++; vblanks.notify_all(); SetEvent(vblank_event); continue; } }
-        if (following) kz_log("display: frames keep to a timer at %.2f Hz", fps <= 0 ? want : want * 1000.0 / 1001.0); following = on_display = false;
+        if (following) kz_log("display: frames keep to a timer at %.2f Hz", (fps <= 0 || xrClock) ? want : want * 1000.0 / 1001.0); following = on_display = false;
         next += fps <= 0 ? f.QuadPart / want : ntsc * 60.0 / want;
 #ifdef _WIN32
         constexpr double SPUN = 0.6; // a high resolution timer ends at most 0.5 ms late: it takes all but the last 0.6 ms, which are spun

@@ -911,9 +911,16 @@ void backend_report() {
     if (!s.empty()) fprintf(stderr, "gpu: state that was recorded but changes nothing in this renderer:\n%s", s.c_str());
     pipeline_save();
 }
-static void set_size(u32 w, u32 h) { // w 0: 16:9
+// Full-eye mode supersamples both axes. The game derives viewport offsets
+// from the aspect ratio, so widening the internal image alone breaks stereo.
+static u32 vr_scale() {
+    static const bool full = getenv("K3VR") && getenv("K3VR_FULL") && *getenv("K3VR_FULL")=='1';
+    return full ? 2u : 1u;
+}
+static void set_size(u32 w, u32 h) {
+    w*=vr_scale(); h*=vr_scale();
     if (!w) w = (h * 16 / 9 + 1) & ~1u; if (h < 360 || h > 4320 || w < 640 || w > 16384) kz_fatal(nullptr, "gpu: internal resolution %ux%u", w, h); const u32 a = std::gcd(w, 1280u), b = std::gcd(h, 720u); res_x = { w / a, 1280 / a }; res_y = { h / b, 720 / b }; }
-static bool size_is(u32 w, u32 h) { return (u64)w * res_x.den == 1280ull * res_x.num && (u64)h * res_y.den == 720ull * res_y.num; } static bool size_differs() { const PortSettings p = port_settings(); return !size_is(p.width, p.height); }
+static bool size_is(u32 w, u32 h) { return (u64)w * vr_scale() * res_x.den == 1280ull * res_x.num && (u64)h * vr_scale() * res_y.den == 720ull * res_y.num; } static bool size_differs() { const PortSettings p = port_settings(); return !size_is(p.width, p.height); }
 void backend_size(u32 w, u32 h) { if (size_is(w, h)) return; surfaces_reset(); set_size(w, h); kz_log("gpu: internal resolution is now %ux%u", res_x.up(1280), res_y.up(720)); }
 // MSAA, POST RESOLUTION and the effects that are off, from the settings (or for tests from KZ_MSAA = 0 original, 1 off, 2, 4, 8; KZ_POST_HEIGHT = 0, 720, 1080, 1440, 2160; KZ_FX_OFF = bits, gpu/post.h; KZ_SHADOWS = 0, 1024, 2048 ..).
 struct Options { u32 n, resolve, scale, off, shadow = 0; bool operator==(const Options&) const = default; };
