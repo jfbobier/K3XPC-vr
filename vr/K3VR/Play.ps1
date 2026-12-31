@@ -5,10 +5,13 @@ param(
     [string]$GameRoot=$null,
     [int]$Height=0,[int]$EyeWidth=0,[int]$Rate=0,
     [ValidateRange(80,135)][int]$Fov=110,
+    [switch]$FullWidth,[switch]$FitView,[switch]$AutoIPD,
+    [ValidateRange(40,80)][int]$IPD,
     [switch]$FullEyes,[switch]$Cinema,[switch]$SwapEyes,[switch]$SetupOnly,[switch]$Rebuild,
     [switch]$TestInput,[switch]$Mute
 )
 $ErrorActionPreference='Stop'
+if($FullWidth -and $FullEyes){throw 'Choose -FullWidth or -FullEyes, one at a time.'}
 $here=$PSScriptRoot
 if(!$GameRoot){$GameRoot=Split-Path -Parent $here}
 $root="$here\Local"
@@ -102,6 +105,10 @@ $env:KZ_FOCUS='1'
 $env:KZ_FAST_START='1'
 $env:KZ_LOG_TIME='1'
 $env:K3VR='1'
+$env:K3VR_WIDE=[string][int]$FullWidth.IsPresent
+$env:K3VR_AUTO_IPD=[string][int]$AutoIPD.IsPresent
+$env:K3VR_IPD=if($PSBoundParameters.ContainsKey('IPD')){"$IPD"}else{'0'}
+$env:KZ_VR_LENS=[string][int]$FitView.IsPresent
 $env:K3VR_FULL=[string][int]$FullEyes.IsPresent
 $env:K3VR_FOV="$Fov"
 $env:K3VR_WIDTH="$EyeWidth"
@@ -126,6 +133,7 @@ if($Mode -eq 'Simulator'){
     Write-Host 'Using the active Windows OpenXR runtime. Connect the headset before starting.'
     if($Mode -eq '5090'){$env:KZ_POST_HEIGHT='2160'}
 }
-Write-Host "K3VR $Mode. Game height $Height. Requested eye width $EyeWidth. Game rate $Rate. F7 recenters."
+$sampling=if($FullWidth){'Full width'}elseif($FullEyes){'Supersampling'}else{'Packed stereo'}
+Write-Host "K3VR $Mode. $sampling. Game height $Height. Requested eye width $EyeWidth. Game rate $Rate. F7 recenters."
 Write-Host "Log file $root\play.log"
 Start-K3Process "$elf $profileName" 'play'

@@ -17,7 +17,17 @@ if($LASTEXITCODE){throw 'Compilation failed'}
 Copy-Item "$src\Launcher.exe.config" "$exe.config" -Force
 Get-Item $exe|Format-Table Name,Length
 $src=$target
-$target=Join-Path $src ("ui-check-"+[guid]::NewGuid().ToString("N").Substring(0,6));foreach($n in 2,3){$dir=Join-Path $target "Killzone${n}_PC\K${n}VR";[void][IO.Directory]::CreateDirectory("$dir");[IO.File]::WriteAllText("$dir\Play.ps1",'# KZ_VR_AIM')};[IO.File]::WriteAllText("$target\.verify-launcher",'')
+$target=Join-Path $src ("ui-check-"+[guid]::NewGuid().ToString("N").Substring(0,6))
+foreach($n in 2,3){
+    $dir=Join-Path $target "Killzone$($n)_PC\K$($n)VR"
+    [void][IO.Directory]::CreateDirectory($dir)
+    if($n -eq 3){
+        Copy-Item -LiteralPath "$PSScriptRoot\..\K3VR\Play.ps1" -Destination "$dir\Play.ps1"
+    }else{
+        [IO.File]::WriteAllText("$dir\Play.ps1",'# KZ_VR_AIM K2VR_PAIR')
+    }
+}
+[IO.File]::WriteAllText("$target\.verify-launcher",'')
 $argsList=@('--verify',('"' + $target + '"'),('"' + $src + '\preview.png"'))
 $p=Start-Process -WindowStyle Hidden -FilePath "$src\Killzone VR Settings.exe" -ArgumentList $argsList -Wait -PassThru
 if($p.ExitCode){Get-Content "$src\preview.png.err" -Tail 4;exit $p.ExitCode}

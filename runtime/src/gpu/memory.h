@@ -12,7 +12,8 @@ namespace rsx {
 // the same; with another ASPECT RATIO they differ, the engine still draws 1280x720 and only its camera knows better (kz3_aspect.cpp).
 struct Ratio { u32 num = 1, den = 1; u32 up(u32 v) const { return (v * num + den - 1) / den; } float f() const { return (float)num / den; } }; extern Ratio res_x, res_y;
 // The picture's shape as a part of 16:9; 854x480 and a screen of 1366x768 count as 16:9
-inline float res_shape() { const float s = res_x.f() / res_y.f(); return std::fabs(s - 1) < .001f ? 1 : s; }
+bool wideEyes();
+inline float res_shape() { if (wideEyes()) return 1; const float s = res_x.f() / res_y.f(); return std::fabs(s - 1) < .001f ? 1 : s; }
 inline bool res_scaled() { return res_x.num != res_x.den || res_y.num != res_y.den; } inline float res_factor() { return std::min(res_x.f(), res_y.f()); } // the factor of lines and points
 // POST RESOLUTION: the pictures the RSX draws for the post effects (640x360 and 320x180, in main memory) are post_scale times as large as the engine asked for, and so is everything the
 // effects make of them (post.cpp). 1: the console's sizes, with those pictures at the internal resolution and scaled down.

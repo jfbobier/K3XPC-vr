@@ -1,5 +1,19 @@
 # OpenXR validation
 
+## 1.2.1-vr.3 optics and rendering
+
+Windows, Radeon 780M, bundled OpenXR simulator, native stereo, offline Botzone and separate test saves. These checks cover the PC renderer and simulated tracking. The headset's optical alignment, controller feel, Vision Pro streaming and RTX 5090 performance remain unverified.
+
+- **Match headset IPD** read 64.00 and 70.00 mm in separate runs. On foot, native world-eye offsets near ±35.7 mm became ±32.0 mm and ±35.0 mm respectively. The game-generated first-person weapon depth was unchanged.
+- **Fit view and HUD to lenses** gave each eye a 777 × 540 region of a 960 × 540 source with horizontal origins of 0 and 183. The common HUD scale was 0.588. Both views showed the map, score and ammunition. The green marker followed the right controller. Firing reduced ammunition from 192 to 189. A 10° simulated head turn moved the view from −88.42° to −78.42° while weapon yaw held near −70.42°.
+- At a 960 × 540 output request, **Full-width stereo** produced a packed 960 × 1104 frame containing two 960 × 540 views and padding. **Supersampling** produced 960 × 2208, with two 960 × 1080 views. Both used the same OpenXR output size.
+- Fourteen roughly three-second gameplay intervals in each run averaged 16.8 fresh pairs/s with Full-width stereo and 10.6 with Supersampling. These were different Botzone spawns with different IPD settings. Treat them as observations only.
+- With a 100 FPS cap and a 3840 × 2160 request, the simulator created two full-size OpenXR images and the renderer selected a 7680 × 2160 scene. Botzone delivered a 3840 × 4416 packed source containing two 3840 × 2160 views and padding. Lens fitting selected 3105 × 2160 from each image for this simulated headset. The 17 focused gameplay intervals after the first 80 seconds averaged 3.9 fresh pairs/s (3.7–4.0). The game exited normally. RTX 5090 performance still needs measurement.
+
+To repeat the checks, select **Simulator**, **Full-width stereo**, **Match headset IPD** and **Fit view and HUD to lenses**, then start an offline Botzone game. Check `K3VR\Local\play.log` for `full width raster`, `OpenXR eye spacing`, `world eye offset`, `XR optics` and `projection`. Run **Measure VR.cmd** in K3VR for fresh game and OpenXR submission rates.
+
+## Earlier builds
+
 The staging build ran on Windows with a Radeon 780M and the bundled OpenXR Simulator. The simulator used side-by-side preview and a 90 Hz submission loop. The tests reached the Stahl Arms campaign area. They used automated inputs and a separate save profile.
 
 ## Observations

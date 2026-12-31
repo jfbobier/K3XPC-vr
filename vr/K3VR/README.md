@@ -6,7 +6,7 @@ This mod adds seated, single-player OpenXR support to [K3XPC 1.2.1](https://gith
 
 Use 64-bit Windows 10 or 11, an AVX2 CPU, a Vulkan graphics driver and a writable folder. Use your own Killzone 3 game and update 1.14. This release targets the European BCES01007 layout. It expects already readable files. It includes no game data, translated game module, firmware, or decryption tool.
 
-Extract **K3XPC-1.2.1-vr.2-win64.zip**. Keep **Play Killzone 3 VR.cmd** beside **K3VR**. Choose one layout below.
+Extract **K3XPC-1.2.1-vr.3-win64.zip**. Keep **Play Killzone 3 VR.cmd** beside **K3VR**. Choose one layout below.
 
 ### Existing PC folder
 
@@ -103,21 +103,39 @@ Stick turns add to head aim. The game retains its pitch limits. The compositor h
 
 ## Adjust resolution and depth
 
-The game draws a stereo pair in a packed surface. At game height 2160, each eye starts at 1920 × 2160 and expands to 3840 × 2160. The headset runtime may cap the requested dimensions. The 100 fps setting controls the game limit. The headset and streamer control refresh, encoding and transport.
+Use **Killzone VR Settings.exe** from the Killzone 3 folder. The latest version can also launch a neighboring Killzone 2 VR installation. Older copies of the settings app do not know about the new Killzone 3 options. To upgrade, close the game and launcher, back up `K3VR\Local`, and merge the ZIP into your existing game folder. Keep the local module, data, profile and shader caches.
+
+The 5090 profile requests 3840 × 2160 per eye at a 100 FPS game cap. The table shows the nominal source resolution before the OpenXR handoff.
+
+| Launcher selection | Internal scene | Source per eye | Command option |
+| --- | --- | --- | --- |
+| Packed stereo (default) | 3840 × 2160 | 1920 × 2160 | None |
+| Full-width stereo | 7680 × 2160 | 3840 × 2160 | `-FullWidth` |
+| Supersampling | 7680 × 4320 | 3840 × 4320 | `-FullEyes` |
+
+**Full-width stereo** doubles horizontal sampling while preserving the game's 16:9 camera. It draws half the scene pixels of Supersampling. Existing saved Full-width settings from vr.2 retain their previous rendering behavior under the new name **Supersampling**. Choose the new Full-width setting for the lighter path. If memory or frame rate is limited, try Packed stereo or lower the resolution. Some effects still render at lower resolutions. OpenXR can limit the image dimensions, and the streamer and headset determine the delivered rate.
+
+Both new optics controls are optional and off by default.
+
+- **Match headset IPD** (`-AutoIPD`) sets the distance between the world cameras from valid OpenXR eye positions in the 40–80 mm range. The game uses its native depth until a valid sample arrives, then holds the last valid value if tracking is briefly lost. A manual `-IPD 63` in millimeters takes precedence. The weapon retains its native first-person depth. The game controls convergence. Your saved 3D TV settings stay unchanged.
+- **Fit view and HUD to lenses** (`-FitView`) submits separate projection bounds for each eye. It keeps the world at its original angular scale and fits flat HUD elements inside both eyes' common view. This can reduce text size. The green aim marker keeps its world direction. Disable this option if the HUD becomes difficult to read. The game camera limits how much of a wide headset's view can be filled.
+
+These modes are experimental. Test the fit and world scale on your headset before extended play. Tracking controls orientation only.
 
 From a command prompt in the folder containing the main launcher, try these examples.
 
 ```bat
 "Play Killzone 3 VR.cmd" -Mode Headset -Height 1080 -EyeWidth 1920 -Rate 90
 "Play Killzone 3 VR.cmd" -Mode Headset -Cinema
-"Play Killzone 3 VR.cmd" -Mode 5090 -Height 1440
+"Play Killzone 3 VR.cmd" -Mode 5090 -FullWidth -AutoIPD -FitView -Aim Right
+"Play Killzone 3 VR.cmd" -Mode Simulator -FullWidth -IPD 63 -FitView -Aim Left
 "Play Killzone 3 VR.cmd" -Mode Simulator -SetupOnly
 ```
 
-- `-SwapEyes` reverses eye order. Check depth before playing. The game controls stereo separation and convergence.
+- `-SwapEyes` reverses eye order. Check depth before playing.
 - `-Fov 110` sets the horizontal projection angle. Values from 80 to 135 are accepted. A wide headset field of view can expose the edges of the game image.
 - `-Cinema` keeps the screen view during gameplay. `-Mute` suppresses game audio.
-- `-FullEyes` doubles both internal dimensions for supersampling. At game height 2160 this requests 7680 × 4320 internally. This experimental mode can use substantial memory and GPU time.
+- Use only one of `-FullWidth` and `-FullEyes`. The command menu defaults to Packed stereo with the game’s original eye spacing and the full frame.
 - `-Rebuild` reruns local compilation. The normal save directory is `K3VR/Local/userdata`. Back it up before replacing an installation.
 
 ## Diagnostics

@@ -1,5 +1,6 @@
 // ASPECT RATIO: pictures wider or taller than 16:9 (docs/PC_SETTINGS.md). As in K2XPC the engine always draws a picture of 1280x720 and the renderer makes it as wide and as high as the player wants.
 #include "hle.h"
+#include "k3vr.h"
 #include "port_settings.h"
 #include "services.h"
 #include <cmath>
@@ -43,7 +44,67 @@ HOOK(0080BD78) { // (player, where to) -> 1: there is one
     const u32 f = (u32)ctx.r[4]; orig_0080BD78(ctx, base); const float shape = picture_shape(); if (!(u32)ctx.r[3] || normal(shape)) return;
     const float part = shape > NORMAL ? NORMAL / shape : shape / NORMAL; for (u32 at : { shape > NORMAL ? 12u : 20u, shape > NORMAL ? 16u : 24u }) stf(f + at, ldf(f + at) * part);
 }
+// The native stereo pass first builds a center frustum, then two view
+// frusta. Only the transient world camera is changed. The first-person
+// weapon keeps the game's reduced depth and HUD convergence is unchanged.
+static void stereoCamera(u32 caller, u32 desc) {
+    if (caller != 0x8124CC && caller != 0x810F5C) return;
+    struct Pair {
+        float center[3], right[3], spacing, nearPlane;
+        int remaining;
+    };
+    static thread_local Pair pair{};
+    if (caller == 0x8124CC) {
+        pair.remaining = 0;
+        const float mm = k3vr::eyeSpacingMM();
+        if (mm == 0 || !stereo_layout()) return;
+        pair.spacing = mm;
+        pair.nearPlane = ldf(desc + 4);
+        for (int k = 0; k < 3; ++k) {
+            pair.center[k] = ldf(desc + 28 + 4*k);
+            pair.right[k] = ldf(desc + 40 + 4*k);
+        }
+        pair.remaining = 2;
+        return;
+    }
+    if (!pair.remaining) return;
+    --pair.remaining;
+    float offset = 0, length = 0, error = 0, delta[3];
+    for (int k = 0; k < 3; ++k) {
+        const float r = pair.right[k];
+        delta[k] = ldf(desc + 28 + 4*k) - pair.center[k];
+        offset += delta[k]*r;
+        length += r*r;
+        error += std::fabs(r - ldf(desc + 40 + 4*k));
+    }
+    float lateral = 0;
+    for (int k = 0; k < 3; ++k)
+        lateral += std::fabs(delta[k] - offset*pair.right[k]);
+    // Guard the call site, basis and actual eye translation. Leave unusual
+    // cameras (including zero separation) untouched.
+    if (!(std::fabs(length-1) < .002f && error < .002f && lateral < .002f &&
+          std::fabs(offset) > .001f && std::fabs(offset) < .15f &&
+          pair.nearPlane == ldf(desc + 4))) {
+        if (getenv("KZ_VR_TRACE")) {
+            static thread_local int miss = 0;
+            if (miss++ < 4) kz_log("K3VR: IPD skipped offset=%.6f basis=%.4f diff=%.4f lateral=%.5f near=%.4f/%.4f",
+                  offset, length, error, lateral, pair.nearPlane, ldf(desc+4));
+        }
+        return;
+    }
+    const float half = std::copysign(pair.spacing * .0005f, offset);
+    for (int k = 0; k < 3; ++k)
+        stf(desc + 28 + 4*k, pair.center[k] + half*pair.right[k]);
+    static thread_local unsigned count = 0;
+    if (count++ < 2 || (count % 240 < 2 && getenv("KZ_VR_TRACE"))) {
+        float actual = 0;
+        for (int k = 0; k < 3; ++k)
+            actual += (ldf(desc+28+4*k) - pair.center[k])*pair.right[k];
+        kz_log("K3VR: world eye offset %.3f -> %.3f mm (IPD %.2f mm)", offset*1000, actual*1000, pair.spacing);
+    }
+}
 HOOK(00329F88) {
+    stereoCamera((u32)ctx.lr, (u32)ctx.r[4]);
     if (logs()) { const u32 f = (u32)ctx.r[4]; const float h = ldf(f + 20) - ldf(f + 24); char t[120]; snprintf(t, 120, "matrices for %X: type %X, shape %.3f", (u32)ctx.lr, ld32(g_mem + f), h ? (ldf(f + 16) - ldf(f + 12)) / h : 0); once(t); }
     orig_00329F88(ctx, base);
 }

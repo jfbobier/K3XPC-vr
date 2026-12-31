@@ -10,24 +10,38 @@ using System.Reflection;
 
 [assembly: TargetFramework(".NETFramework,Version=v4.8", FrameworkDisplayName=".NET Framework 4.8")]
 [assembly: AssemblyTitle("Killzone VR Settings")]
-[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
 
 namespace KillzoneVR {
+internal enum StereoMode { Alternating, Simultaneous, Mono }
+
 internal sealed class Profile {
     public readonly int Game;
     public readonly string Folder;
     public string SettingsFile { get { return Path.Combine(Folder,"Local","VRSettings.ini"); } }
     public bool Available { get { return File.Exists(Path.Combine(Folder,"Play.ps1")); } }
-    public readonly bool HasPointer;
+    public readonly bool HasPointer, HasSimultaneous, HasOptics;
+    internal StereoMode Stereo;
+    internal int DefaultRate {
+        get {
+            if(Mode==0)return 60;
+            bool doubleRate=Game==2 && Stereo!=StereoMode.Simultaneous;
+            return (Mode==1?90:100)*(doubleRate?2:1);
+        }
+    }
     internal static readonly int[] Heights = {360,480,540,720,900,1080,1440,2160};
     internal static readonly int[] Widths = {640,854,960,1280,1600,1920,2560,3840};
     internal static readonly string[] Modes = {"Simulator","Headset","5090"};
     internal int[] Rates { get { return Game==2 ? new[] {30,45,60,75,90,100,120,180,200,-1} : new[]{30,45,60,75,90,100,120,-1}; } }
     internal int Mode,Height,Rate,Aim;
-    internal bool Extra,Swap,Mute;
+    internal bool FullEyes,FullWidth,AutoIPD,FitView,Swap,Mute;
     internal Profile(int g,string path) {
         Game=g;Folder=path;
-        HasPointer=Available && File.ReadAllText(Path.Combine(Folder,"Play.ps1")).Contains("KZ_VR_AIM");
+        string script=Available?File.ReadAllText(Path.Combine(Folder,"Play.ps1")):"";
+        HasPointer=script.Contains("KZ_VR_AIM");
+        HasSimultaneous=g==2 && script.Contains("K2VR_PAIR");
+        HasOptics=g==3 && script.Contains("K3VR_WIDE") && script.Contains("K3VR_AUTO_IPD") && script.Contains("KZ_VR_LENS");
+        bool mono=false, simultaneous=false;
         Preset(0);Aim=HasPointer ? 1 : 0;
         if(!File.Exists(SettingsFile))return;
         foreach(var row in File.ReadAllLines(SettingsFile)) {
@@ -38,21 +52,36 @@ internal sealed class Profile {
                 case "Height": if(Heights.Contains(n)) Height=n; break;
                 case "Rate": if(Rates.Contains(n)) Rate=n; break;
                 case "Aim": if(n>=0&&n<=2&&(n==0||HasPointer))Aim=n; break;
-                case "Extra":Extra=n==1;break;
+                case "Extra": if(Game==2)mono=n==1;else FullEyes=n==1;break;
+                case "Simultaneous": simultaneous=HasSimultaneous && n==1;break;
+                case "FullWidth": FullWidth=HasOptics && n==1;break;
+                case "AutoIPD": AutoIPD=HasOptics && n==1;break;
+                case "FitView": FitView=HasOptics && n==1;break;
                 case "Swap":Swap=n==1;break;
                 case "Mute":Mute=n==1;break;
             }
         }
+        // Older launchers use Extra for K2 mono and K3 full-width stereo.
+        if(FullEyes)FullWidth=false;
+        Stereo=mono?StereoMode.Mono:simultaneous?StereoMode.Simultaneous:StereoMode.Alternating;
     }
     public void Preset(int mode) {
         Mode=mode; Height=mode==0?540:mode==1?1440:2160;
-        Rate=mode==0?60:(Game==2?2:1)*(mode==1?90:100);
+        Rate=DefaultRate;
     }
     public void Save() {
         Directory.CreateDirectory(Path.GetDirectoryName(SettingsFile));
         string temp=SettingsFile+"."+Guid.NewGuid().ToString("N")+".tmp";
-        File.WriteAllLines(temp,new[]{"Mode="+Mode,"Height="+Height,"Rate="+Rate,"Aim="+Aim,
-                "Extra="+Convert.ToInt32(Extra),"Swap="+Convert.ToInt32(Swap),"Mute="+Convert.ToInt32(Mute)});
+        bool extra=Game==2?Stereo==StereoMode.Mono:FullEyes;
+        var lines=new List<string>{"Mode="+Mode,"Height="+Height,"Rate="+Rate,"Aim="+Aim,
+            "Extra="+Convert.ToInt32(extra),"Swap="+Convert.ToInt32(Swap),"Mute="+Convert.ToInt32(Mute)};
+        if(HasSimultaneous)lines.Add("Simultaneous="+Convert.ToInt32(Stereo==StereoMode.Simultaneous));
+        if(HasOptics){
+            lines.Add("FullWidth="+Convert.ToInt32(FullWidth));
+            lines.Add("AutoIPD="+Convert.ToInt32(AutoIPD));
+            lines.Add("FitView="+Convert.ToInt32(FitView));
+        }
+        File.WriteAllLines(temp,lines);
         if(File.Exists(SettingsFile))File.Replace(temp,SettingsFile,null);else File.Move(temp,SettingsFile);
     }
     public ProcessStartInfo LaunchInfo() {
@@ -64,7 +93,15 @@ internal sealed class Profile {
         si.UseShellExecute=false;si.CreateNoWindow=true;
         si.Arguments="-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \""+script+"\" -Mode "+Modes[Mode]+
             " -Height "+Height+" -EyeWidth "+w+" -Rate "+Rate+
-            (Extra?(Game==2?" -Mono":" -FullEyes"):"")+(Swap?" -SwapEyes":"")+(Mute?" -Mute":"");
+            (Swap?" -SwapEyes":"")+(Mute?" -Mute":"");
+        if(Game==3 && FullEyes)si.Arguments+=" -FullEyes";
+        if(HasOptics){
+            if(FullWidth && !FullEyes)si.Arguments+=" -FullWidth";
+            if(AutoIPD)si.Arguments+=" -AutoIPD";
+            if(FitView)si.Arguments+=" -FitView";
+        }
+        if(Game==2 && Stereo==StereoMode.Mono)si.Arguments+=" -Mono";
+        if(HasSimultaneous && Stereo==StereoMode.Simultaneous)si.Arguments+=" -Simultaneous";
         if(HasPointer)si.Arguments+=" -Aim "+new[]{"Head","Right","Left"}[Aim];
         return si;
     }
@@ -77,8 +114,10 @@ internal sealed class Launcher : Form {
     Profile current;
     Button[] games=new Button[2],hands=new Button[3];
     Label info, hint, status;
-    ComboBox runtime,resolution,fps;
-    CheckBox extra,swap,mute;
+    ComboBox runtime,resolution,fps,stereo;
+    CheckBox fullEyes,autoIPD,fitView,swap,mute;
+    ComboBox sampling;
+    Label recenter,shortReset;
     Button save,launch;
     bool busy,updating;
     static Font Face(float pt,bool bold) { return new Font("Segoe UI",pt,bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Point); }
@@ -152,12 +191,25 @@ internal sealed class Launcher : Form {
         }
         hint=TextAt("",28,304,600,48,9.5f,false,dim);
         Add(new Panel{BackColor=panel},28,367,598,1);
-        extra=Option("",28,377,255);swap=Option("Swap eyes",292,377,165);mute=Option("Mute audio",482,377,142);
-        TextAt("F7 resets the tracking reference. Press both controller sticks for the same action.",28,411,599,35,9,false,dim);
+        stereo=SelectBox("Stereo mode",28,377,246);
+        stereo.Items.Add("Alternating stereo");
+        if(profiles[0].HasSimultaneous)stereo.Items.Add("Simultaneous stereo");
+        stereo.Items.Add("Mono view");
+        fullEyes=Option("Full-width stereo",28,379,246);
+        sampling=SelectBox("Stereo resolution",28,377,246);
+        sampling.Items.AddRange(new object[]{"Packed stereo","Full-width stereo","Supersampling"});
+        swap=Option("Swap eyes",306,379,153);
+        mute=Option("Mute audio",482,379,142);
+        autoIPD=Option("Match headset IPD",28,415,185);
+        fitView=Option("Fit view and HUD to lenses",223,415,246);
+        shortReset=TextAt("F7 to recenter",482,414,144,32,9,false,dim);
+        recenter=TextAt("F7 resets the tracking reference. Press both controller sticks for the same action.",28,411,599,35,9,false,dim);
         status=TextAt("",28,456,598,41,9.5f,false,orange);
         Key("Defaults",28,512,116,44,delegate{
+            current.Stereo=StereoMode.Alternating;
             current.Preset(current.Mode);current.Aim=current.HasPointer?1:0;
-            current.Swap=current.Extra=current.Mute=false;LoadProfile(current.Game-2);
+            current.FullWidth=current.AutoIPD=current.FitView=false;
+            current.Swap=current.FullEyes=current.Mute=false;LoadProfile(current.Game-2);
             status.Text="Defaults restored. Choose Save or Play to keep them.";
         });
         save=Key("Save",303,512,116,44,delegate{Persist(false);});
@@ -169,7 +221,26 @@ internal sealed class Launcher : Form {
         };
         resolution.SelectedIndexChanged+=delegate{if(!updating){current.Height=Profile.Heights[resolution.SelectedIndex];Edited();}};
         fps.SelectedIndexChanged+=delegate{if(!updating&&fps.SelectedIndex>=0){current.Rate=current.Rates[fps.SelectedIndex];Edited();}};
-        extra.CheckedChanged+=delegate{if(!updating){current.Extra=extra.Checked;Edited();}};
+        sampling.SelectedIndexChanged+=delegate{
+            if(updating || !current.HasOptics)return;
+            current.FullWidth=sampling.SelectedIndex==1;
+            current.FullEyes=sampling.SelectedIndex==2;
+            Edited();
+        };
+        autoIPD.CheckedChanged+=delegate{if(!updating){current.AutoIPD=autoIPD.Checked;Edited();}};
+        fitView.CheckedChanged+=delegate{if(!updating){current.FitView=fitView.Checked;Edited();}};
+        fullEyes.CheckedChanged+=delegate{if(!updating){current.FullEyes=fullEyes.Checked;Edited();}};
+        stereo.SelectedIndexChanged+=delegate{
+            if(updating || current.Game!=2 || stereo.SelectedIndex<0)return;
+            bool followPreset=current.Rate==current.DefaultRate;
+            current.Stereo=stereo.SelectedIndex==0?StereoMode.Alternating:
+                stereo.SelectedIndex==stereo.Items.Count-1?StereoMode.Mono:StereoMode.Simultaneous;
+            if(followPreset){
+                current.Rate=current.DefaultRate;
+                fps.SelectedIndex=Array.IndexOf(current.Rates,current.Rate);
+            }
+            Edited();
+        };
         mute.CheckedChanged+=delegate{if(!updating){current.Mute=mute.Checked;Edited();}};
         swap.CheckedChanged+=delegate{if(!updating){current.Swap=swap.Checked;Edited();}};
         LoadProfile(initial==3 && profiles[1].Available?1:profiles[0].Available?0:1);
@@ -179,8 +250,16 @@ internal sealed class Launcher : Form {
         resolution.SelectedIndex=Array.IndexOf(Profile.Heights,current.Height);
         fps.Items.Clear();foreach(int v in current.Rates)fps.Items.Add(v==-1?"Uncapped":v.ToString());
         fps.SelectedIndex=Array.IndexOf(current.Rates,current.Rate);
-        extra.Text=current.Game==2?"Mono view":"Full-width stereo";
-        extra.Checked=current.Extra;mute.Checked=current.Mute;swap.Checked=current.Swap;
+        stereo.Visible=current.Game==2;
+        fullEyes.Visible=current.Game==3 && !current.HasOptics;
+        sampling.Visible=autoIPD.Visible=fitView.Visible=shortReset.Visible=current.HasOptics;
+        recenter.Visible=!current.HasOptics;
+        sampling.SelectedIndex=current.FullEyes?2:current.FullWidth?1:0;
+        autoIPD.Checked=current.AutoIPD;
+        fitView.Checked=current.FitView;
+        stereo.SelectedIndex=current.Stereo==StereoMode.Mono?stereo.Items.Count-1:(int)current.Stereo;
+        fullEyes.Checked=current.FullEyes;
+        mute.Checked=current.Mute;swap.Checked=current.Swap;
     }
     void LoadProfile(int i) {
         updating=true;current=profiles[i];
@@ -199,9 +278,20 @@ internal sealed class Launcher : Form {
         string trigger=current.Aim==2?"Left":"Right";
         hint.Text=current.Aim==0?"Turn your head to aim. The right trigger fires and the left trigger toggles sights.":
             "Look around freely. "+trigger+" trigger fires. The other trigger toggles sights.\r\nUse the green dot to aim on foot. Sticks keep their usual functions.";
-        string rate=current.Game==2&&!current.Extra?
-            "Alternating eyes. "+(current.Rate>0?"Up to "+(current.Rate/2.0).ToString("0.#")+" new views per eye each second.":"Each eye gets half the game rate."):
-            current.Game==3?"Native stereo. Both eyes update together.":"Mono. Both eyes receive the same view.";
+        swap.Enabled=current.Game==3 || current.Stereo!=StereoMode.Mono;
+        string rate;
+        if(current.HasOptics){
+            int width=Profile.Widths[Array.IndexOf(Profile.Heights,current.Height)];
+            string size=(current.FullWidth||current.FullEyes?width:width/2)+" × "+(current.FullEyes?current.Height*2:current.Height);
+            rate="Source per eye "+size+". "+(current.FullEyes?"Extra vertical detail. Highest GPU cost.":
+                current.FullWidth?"Full horizontal detail.":"Half width, upscaled for display.");
+        }
+        else if(current.Game==3)rate="Native stereo. Both eyes update together.";
+        else if(current.Stereo==StereoMode.Mono)rate="Mono. Both eyes receive the same view.";
+        else if(current.Stereo==StereoMode.Simultaneous)
+            rate=(current.Rate>0?"Up to "+current.Rate+" stereo pairs per second. ":"Both eyes update together. ")+
+                "Experimental. Uses more GPU memory.";
+        else rate="Alternating eyes. "+(current.Rate>0?"Up to "+(current.Rate/2.0).ToString("0.#")+" new views per eye each second.":"Each eye gets half the game rate.");
         info.Text=rate+"\r\n"+(current.Mode==0?"Uses the bundled simulator. No headset needed.":"Uses the active Windows OpenXR runtime. Frame rates are targets.");
         if(!busy)status.Text="Choose Save or Play to keep these settings for Killzone "+current.Game+".";
     }
@@ -246,7 +336,59 @@ internal sealed class Launcher : Form {
                 }
                 f.current.Aim=1;f.current.Save();
             }
-            f.LoadProfile(0);f.runtime.SelectedIndex=2;
+            f.LoadProfile(0);
+            if(f.stereo.Items.Count!=3 || f.stereo.SelectedIndex!=0)throw new Exception("Stereo defaults");
+            f.stereo.SelectedIndex=1;
+            foreach(int m in new[]{0,1,2}){
+                f.runtime.SelectedIndex=m;
+                f.current.Save();
+                var p=new Profile(2,f.current.Folder);
+                if(p.Rate!=new[]{60,90,100}[m] || p.Stereo!=StereoMode.Simultaneous ||
+                   !p.LaunchInfo().Arguments.Contains(" -Simultaneous") || p.LaunchInfo().Arguments.Contains(" -Mono"))
+                    throw new Exception("Simultaneous preset");
+            }
+            f.stereo.SelectedIndex=0;
+            if(f.current.Rate!=200)throw new Exception("Alternating rate");
+            f.fps.SelectedIndex=Array.IndexOf(f.current.Rates,75);
+            f.stereo.SelectedIndex=1;
+            if(f.current.Rate!=75)throw new Exception("Lost custom rate");
+            f.stereo.SelectedIndex=2;
+            f.current.Save();
+            var mono=new Profile(2,f.current.Folder);
+            if(!mono.LaunchInfo().Arguments.Contains(" -Mono") || mono.LaunchInfo().Arguments.Contains(" -Simultaneous"))
+                throw new Exception("Mono selection");
+            File.WriteAllText(mono.SettingsFile,"Extra=1\r\nAim=2\r\n");
+            var legacy=new Profile(2,f.current.Folder);
+            if(legacy.Stereo!=StereoMode.Mono || legacy.Aim!=2)throw new Exception("Settings migration");
+            f.stereo.SelectedIndex=1;
+            f.LoadProfile(1);
+            f.sampling.SelectedIndex=2;
+            f.current.Save();
+            var k3=new Profile(3,f.current.Folder);
+            if(!k3.LaunchInfo().Arguments.Contains(" -FullEyes") || k3.LaunchInfo().Arguments.Contains(" -Simultaneous"))
+                throw new Exception("K3 profile isolation");
+            f.LoadProfile(0);
+            if(f.stereo.SelectedIndex!=1)throw new Exception("Lost K2 mode on switch");
+            f.runtime.SelectedIndex=1;
+            f.runtime.SelectedIndex=2;
+            f.current.Save();
+            f.LoadProfile(1);
+            f.runtime.SelectedIndex=2;
+            f.autoIPD.Checked=true;f.fitView.Checked=true;
+            foreach(int option in new[]{2,0,1}){
+                f.sampling.SelectedIndex=option;f.current.Save();
+                var updated=new Profile(3,f.current.Folder);
+                string cmd=updated.LaunchInfo().Arguments;
+                if(updated.Rate!=100 || !updated.HasOptics || !updated.AutoIPD || !updated.FitView ||
+                    !cmd.Contains(" -AutoIPD") || !cmd.Contains(" -FitView") ||
+                    cmd.Contains(" -FullWidth")!=(option==1) || cmd.Contains(" -FullEyes")!=(option==2) ||
+                    cmd.Contains(" -Simultaneous"))throw new Exception("K3 optical settings");
+            }
+            f.LoadProfile(0);
+            string k2=f.current.LaunchInfo().Arguments;
+            if(k2.Contains(" -FitView") || k2.Contains(" -AutoIPD") || k2.Contains(" -FullWidth") ||
+               !k2.Contains(" -Simultaneous"))throw new Exception("K2 profile isolation");
+            f.LoadProfile(1);
             f.ShowInTaskbar=false;f.Opacity=0;f.Show();Application.DoEvents();f.Refresh();
             using(var bitmap=new Bitmap(f.Width,f.Height)){f.DrawToBitmap(bitmap,new Rectangle(Point.Empty,f.Size));bitmap.Save(image,System.Drawing.Imaging.ImageFormat.Png);}
         }

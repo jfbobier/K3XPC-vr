@@ -6,4 +6,6 @@ Look consume(bool allow, bool vehicle);
 Look predict();
 bool pad(PadState&);
 void center();
+float eyeSpacingMM();
+float hudScale();
 }

@@ -20,6 +20,8 @@ Look consume(bool, bool){return {};}
 Look predict(){return {};}
 bool pad(PadState&){return false;}
 void center(){}
+float eyeSpacingMM(){return 0;}
+float hudScale(){return 1;}
 Look cameraOffset(){return {};}
 void markAim(float,float,float,float,float,float){}
 }
@@ -61,6 +63,17 @@ static VkPhysicalDevice target{};
 static uint64_t submitted{};
 static XrQuaternionf rendered{0,0,0,1};
 static bool immersive{},stereo{};
+// Only the XR worker reads OpenXR views. Publish scalar values to the
+// camera and render threads. Each pair uses one sample for both eyes.
+static std::atomic<float> spacingMM{}, hudFactor{1.f};
+static std::atomic<bool> worldActive{};
+float eyeSpacingMM() {
+    return worldActive.load(std::memory_order_relaxed) ? spacingMM.load(std::memory_order_relaxed) : 0.f;
+}
+float hudScale() {
+    return worldActive.load(std::memory_order_relaxed) ? hudFactor.load(std::memory_order_relaxed) : 1.f;
+}
+
 struct Eye {
     XrSwapchain chain{};
     std::vector<XrSwapchainImageVulkanKHR> images;
@@ -421,6 +434,7 @@ static void publish(const Present& p){
     bool mode=!cinema && p.twin && ms()-s.controlTime<240 && valid(ms());
     if(mode!=immersive||submitted==0||submitted%600==0)
         kz_log("K3VR: %s source %ux%u twin=%d head %.2f %.2f",mode?"projection":"screen",p.rect.extent.width,p.rect.extent.height,p.twin,s.yaw,s.pitch);
+    worldActive.store(mode && ready,std::memory_order_relaxed);
     immersive=mode;++submitted;
 }
 static XrSwapchainSubImage sub(int i){
@@ -519,6 +533,7 @@ static bool events(){
     }
     return true;
 }
+#include "view_fit.inl"
 static void run(){
     uint64_t report=ms(), start=0, shown=0, unique=0, last=0; Picture picture{};
     while(!quitXR&&events()){
@@ -542,6 +557,7 @@ static void run(){
         bool validViews=XR_SUCCEEDED(xrLocateViews(session,&loc,&vs,2,&count,v))&&count==2&&(vs.viewStateFlags&XR_VIEW_STATE_ORIENTATION_VALID_BIT);
         XrSpaceLocation head{XR_TYPE_SPACE_LOCATION};
         bool tracked=XR_SUCCEEDED(xrLocateSpace(view,local,end.displayTime,&head))&&(head.locationFlags&XR_SPACE_LOCATION_ORIENTATION_VALID_BIT);
+        if(validViews)sampleOptics(v,vs.viewStateFlags);
         if(tracked)updatePose(head.pose.orientation,state==XR_SESSION_STATE_FOCUSED);
         uint64_t gameId;{std::lock_guard g(*queueMutex);gameId=submitted;}
         bool good=true;
@@ -557,6 +573,7 @@ static void run(){
                         pv[i].type=XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW;
                         pv[i].pose=v[i].pose;pv[i].pose.orientation=picture.q;
                         pv[i].fov={-half,half,vertical,-vertical};pv[i].subImage=sub(i);
+                        fitView(i,v[i].fov,pv[i]);
                     }
                     layers[0]=(XrCompositionLayerBaseHeader*)&layer;end.layerCount=1;
                 }else{
@@ -581,6 +598,7 @@ static void run(){
             report=ms();start=gameId;unique=shown=0;
         }
     }
+    worldActive.store(false);
     ready=false;kz_log("K3VR: frame loop ended");
 }
 static bool start(std::mutex& m){
@@ -604,7 +622,7 @@ static bool start(std::mutex& m){
 }
 static void stop(){
     if(!xr)return;
-    quitXR=true;ready=false;
+    quitXR=true;ready=false;worldActive.store(false);
     if(worker.joinable())worker.join();
     if(session){
         if(running){xrRequestExitSession(session);for(int i=0;i<25&&running;++i){if(!events())break;Sleep(5);}}

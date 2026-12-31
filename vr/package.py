@@ -6,7 +6,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 
 VR = Path(__file__).resolve().parent
 UPSTREAM = "05fe185f190fc95b6a0e067220d9052c13f07081c587c1e98ae1dc5cbfacd180"
-VERSION = "1.2.1-vr.2"
+VERSION = "1.2.1-vr.3"
 FILES = (
     "Play Killzone 3 VR.cmd", "K3VR/Play.ps1", "K3VR/Prepare.ps1",
     "K3VR/Play 5090.cmd", "K3VR/Play Headset.cmd", "K3VR/Play Simulator.cmd",

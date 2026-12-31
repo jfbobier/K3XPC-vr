@@ -1,6 +1,7 @@
 // The front end: RSX registers, draws, clears, reports and flips. Runs on the command-queue thread and never waits for the GPU except
 // where the engine asks for a result.
 #include "state.h"
+#include "../k3vr.h"
 #include <immintrin.h>
 #include "icons.h"
 #include "foresee.h"
@@ -517,8 +518,10 @@ static void draw_now() {
     u32 imm_off = 0; if (imm) { RingPtr r = vring_alloc(imm * 256, 0); memcpy(r.p, immediate.data(), (size_t)imm * 256); imm_off = r.off; } else if (use_inline) { RingPtr r = vring_alloc((u32)inline_words.size() * 4, 0); memcpy(r.p, inline_words.data(), inline_words.size() * 4); imm_off = r.off; }
 
     // ASPECT RATIO (flat_draw above)
+    const float hud = k3vr::hudScale();
+    float eyeScale = 1.f;
     float page_x = 1, page_y = 1; static const bool flat_log = getenv("KZ_FLAT_LOG") != nullptr;
-    if (const float shape = res_shape(); (shape != 1 || flat_log) && !t.own && t.w == 1280 && t.h == 720) {
+    if (const float shape = res_shape(); (shape != 1 || flat_log || hud < 1) && !t.own && t.w == 1280 && t.h == 720) {
         const u32 f0 = R(VTXFMT); const bool known = !imm && !use_inline && (f0 & 15) == VT_F && (f0 >> 4 & 15) >= 3; const Flat f = flat_draw(t, vi, ix, known ? guest(start[0]) : nullptr, f0 >> 8 & 255);
         if (is_visor_grid()) { if (shape > 1) page_x = shape; else page_y = 1 / shape; }
         if (flat_log && !f.flat) for (u16 c : vi.consts) if (c < 508 && std::fabs(consts[c][0] - .0015625f) < 1e-6f && std::fabs(consts[c + 1][1] + .00277778f) < 1e-6f) { static std::set<u64> had; if (had.insert(vprog->hash ^ c).second) kz_log("flat: NOT MOVED though its matrix (c[%u]) is the page's: draw %llu, vp %016llX fp %016llX, depth %d", c, (unsigned long long)frame_stats.draws, vprog->hash, fprog->hash, t.depth != nullptr); }
@@ -533,6 +536,22 @@ static void draw_now() {
             if (!stays && (shape > 1 ? f.x1 <= -1 || f.x0 >= 1 : shape < 1 && (f.y1 <= -1 || f.y0 >= 1))) return; // beside the page, where a console never shows it: the green frame around the films
             if (film && shape != 1 && !(R(BLEND_ENABLE) & 1) && !stencil_or_depth(t)) black_sides(t, shape);
             if (!stays) { if (shape > 1) page_x = 1 / shape; else page_y = shape; }
+            // Native HUD sprites have one half-width viewport per eye.
+            // Scale about that eye's center and move its scissors with it.
+            // Whole layers, world geometry and the XR pointer stay at 1:1.
+            const float eyeCenter = F(VIEWPORT_OFFSET);
+            if (hud < 1 && !stays && (R(BLEND_ENABLE) & 1) &&
+                F(VIEWPORT_SCALE) == 320 && (eyeCenter == 320 || eyeCenter == 960) &&
+                F(VIEWPORT_OFFSET + 4) == 360 && stereo_layout()) {
+                const float cx = eyeCenter * (t.pw / 1280.f), cy = t.ph / 2.f;
+                auto& sc = dc.s.scissor;
+                const s32 left = s32(std::floor(cx + (sc.offset.x-cx)*hud));
+                const s32 top = s32(std::floor(cy + (sc.offset.y-cy)*hud));
+                const s32 right = s32(std::ceil(cx + (sc.offset.x+sc.extent.width-cx)*hud));
+                const s32 bottom = s32(std::ceil(cy + (sc.offset.y+sc.extent.height-cy)*hud));
+                sc = {{left,top},{u32(right-left),u32(bottom-top)}};
+                eyeScale = hud;
+            }
             if (flat_log) { static std::map<std::array<u64, 4>, u32> seen_kinds; const u64 cls = wide + high * 2 + drawn * 4; if (!seen_kinds[{ vprog->hash, fprog->hash, cls, cls && fi.tex_mask ? units[__builtin_ctz(fi.tex_mask)].r[0] : 0 }]++) { std::string tx; for (u32 m = fi.tex_mask; m; m &= m - 1) { const Unit& u = units[__builtin_ctz(m)]; char b[80]; snprintf(b, sizeof b, " %08X %ux%u fmt %02X%s", u.r[0], u.r[6] >> 16, u.r[6] & 65535, u.r[1] >> 8 & 255, u.drawn ? "*" : ""); tx += b; }
                 kz_log("flat: flip %llu draw %llu %s %s to %08X, vp %016llX fp %016llX, %u vertices, x %.3f..%.3f y %.3f..%.3f, scissor %u,%u %ux%u, blend %X %X, tex%s", (unsigned long long)flip_count, (unsigned long long)frame_stats.draws, stays ? "STAYS" : "moved", wide && high ? "WHOLE" : wide ? "WIDE" : high ? "HIGH" : "part", t.color[0] ? t.color[0]->ea : 0, vprog->hash, fprog->hash, ix.count, f.x0, f.x1, f.y0, f.y1, dc.s.scissor.offset.x, dc.s.scissor.offset.y, dc.s.scissor.extent.width, dc.s.scissor.extent.height, R(BLEND_ENABLE) & 1, R(0x314), tx.c_str()); } }
             VkRect2D& sc = dc.s.scissor; // the engine's own scissor moves with the page; none is the whole picture
@@ -543,7 +562,7 @@ static void draw_now() {
     // vertex uniforms. Indices are stored relative to ix.lo, so ix.lo moves into the base addresses; divided streams need the true index.
     bool rebase = ix.bytes != 0; for (u32 m = vi.in_mask; m; m &= m - 1) if (div[__builtin_ctz(m)]) rebase = false;
     u32 vec4s = vs_block_vec4s(vi); RingPtr vu = ring_alloc(vec4s * 16, (u32)vk.props.limits.minUniformBufferOffsetAlignment); struct { float m[8]; } head; u32* out = (u32*)(vu.p + 32); u32 sx = t.w, sy = t.h;
-    float zs = F(VIEWPORT_SCALE + 8), zo = F(VIEWPORT_OFFSET + 8); head = { { 2 * F(VIEWPORT_SCALE) / sx * page_x, 2 * F(VIEWPORT_SCALE + 4) / sy * page_y, .5f, F(POINT_SIZE), (2 * F(VIEWPORT_OFFSET) / sx - 1) * page_x, (2 * F(VIEWPORT_OFFSET + 4) / sy - 1) * page_y, .5f, t.factor() } }; memcpy(vu.p, &head, 32);
+    float zs = F(VIEWPORT_SCALE + 8), zo = F(VIEWPORT_OFFSET + 8); head = { { 2 * F(VIEWPORT_SCALE) / sx * page_x * eyeScale, 2 * F(VIEWPORT_SCALE + 4) / sy * page_y * eyeScale, .5f, F(POINT_SIZE), (2 * F(VIEWPORT_OFFSET) / sx - 1) * page_x, (2 * F(VIEWPORT_OFFSET + 4) / sy - 1) * page_y, .5f, t.factor() } }; memcpy(vu.p, &head, 32);
     if (t.depth && t.depth->native->fmt == VK_FORMAT_D32_SFLOAT_S8_UINT && R(POLY_OFFSET_FILL) & 1 && zs != 0) { float b = .5f + F(POLY_OFFSET_UNITS) / 16777216.f / (2 * zs); memcpy(vu.p + 24, &b, 4); } // a constant offset in steps of 2^-24, which a float format's own bias cannot express
     for (u32 m = vi.in_mask; m; m &= m - 1, out += 4) {
         u32 n = __builtin_ctz(m), f = R(VTXFMT + n * 4), base, stride; if (imm) { base = imm_off + n * 16; stride = 256; } else if (!(f >> 4 & 15)) { RingPtr r = vring_alloc(16, 0); memcpy(r.p, attr_value[n], 16); base = r.off; stride = 0; } else if (use_inline) { base = imm_off + inl_at[n]; stride = inl_stride; } else { base = start[n] + bl[at_block[n]].off; stride = f >> 8 & 255; }
@@ -911,16 +930,23 @@ void backend_report() {
     if (!s.empty()) fprintf(stderr, "gpu: state that was recorded but changes nothing in this renderer:\n%s", s.c_str());
     pipeline_save();
 }
-// Full-eye mode supersamples both axes. The game derives viewport offsets
-// from the aspect ratio, so widening the internal image alone breaks stereo.
-static u32 vr_scale() {
-    static const bool full = getenv("K3VR") && getenv("K3VR_FULL") && *getenv("K3VR_FULL")=='1';
-    return full ? 2u : 1u;
+// Packed stereo has two 640x720 views on one 1280x720 canvas.
+// Only the raster density changes. Preserve the logical 16:9 camera.
+bool wideEyes() {
+    static const bool wide = getenv("K3VR") && getenv("K3VR_WIDE") && *getenv("K3VR_WIDE")=='1';
+    return wide;
 }
+static u32 verticalScale() {
+    static const bool full = getenv("K3VR") && getenv("K3VR_FULL") && *getenv("K3VR_FULL")=='1';
+    return full && !wideEyes() ? 2u : 1u;
+}
+static u32 horizontalScale() { return wideEyes() ? 2u : verticalScale(); }
 static void set_size(u32 w, u32 h) {
-    w*=vr_scale(); h*=vr_scale();
-    if (!w) w = (h * 16 / 9 + 1) & ~1u; if (h < 360 || h > 4320 || w < 640 || w > 16384) kz_fatal(nullptr, "gpu: internal resolution %ux%u", w, h); const u32 a = std::gcd(w, 1280u), b = std::gcd(h, 720u); res_x = { w / a, 1280 / a }; res_y = { h / b, 720 / b }; }
-static bool size_is(u32 w, u32 h) { return (u64)w * vr_scale() * res_x.den == 1280ull * res_x.num && (u64)h * vr_scale() * res_y.den == 720ull * res_y.num; } static bool size_differs() { const PortSettings p = port_settings(); return !size_is(p.width, p.height); }
+    if (!w) w = (h * 16 / 9 + 1) & ~1u;
+    w *= horizontalScale(); h *= verticalScale();
+    if(wideEyes())kz_log("K3VR: full width raster %ux%u",w,h);
+    if (h < 360 || h > 4320 || w < 640 || w > 16384) kz_fatal(nullptr, "gpu: internal resolution %ux%u", w, h); const u32 a = std::gcd(w, 1280u), b = std::gcd(h, 720u); res_x = { w / a, 1280 / a }; res_y = { h / b, 720 / b }; }
+static bool size_is(u32 w, u32 h) { return (u64)w * horizontalScale() * res_x.den == 1280ull * res_x.num && (u64)h * verticalScale() * res_y.den == 720ull * res_y.num; } static bool size_differs() { const PortSettings p = port_settings(); return !size_is(p.width, p.height); }
 void backend_size(u32 w, u32 h) { if (size_is(w, h)) return; surfaces_reset(); set_size(w, h); kz_log("gpu: internal resolution is now %ux%u", res_x.up(1280), res_y.up(720)); }
 // MSAA, POST RESOLUTION and the effects that are off, from the settings (or for tests from KZ_MSAA = 0 original, 1 off, 2, 4, 8; KZ_POST_HEIGHT = 0, 720, 1080, 1440, 2160; KZ_FX_OFF = bits, gpu/post.h; KZ_SHADOWS = 0, 1024, 2048 ..).
 struct Options { u32 n, resolve, scale, off, shadow = 0; bool operator==(const Options&) const = default; };
